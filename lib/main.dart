@@ -15,6 +15,7 @@ import 'state/care_sync.dart';
 import 'state/connection_keep_alive.dart';
 import 'state/cup_connection_manager.dart';
 import 'state/disconnect_log.dart';
+import 'state/drink_goal_sync.dart';
 import 'state/intake_recorder.dart';
 import 'state/update_manager.dart';
 import 'ui/app_shell.dart';
@@ -45,6 +46,8 @@ Future<void> main() async {
   // 連線時記錄喝水/加水:韌體 ≥ 0.3.0 由韌體送事件(0x07),舊韌體由 App 從水位與
   // 姿態偵測。要在 manager.init() 之前啟動,才接得到自動重連後的第一筆資料。
   IntakeRecorder(manager: manager, repo: repo).start();
+  // 喝水目標與杯子容量寫進水杯(…06,韌體 0.9.1 起),水杯用來決定要不要亮黃燈提醒。
+  DrinkGoalSync(manager: manager, repo: repo).start();
   // 斷線紀錄(設定頁「連線紀錄」):原因、當時 App 在前景或背景、水杯是否休眠。
   final disconnectLog = DisconnectLog(
     manager: manager,

@@ -32,6 +32,9 @@ class CupGatt {
 
   /// 雙向,Read/Notify:電量等裝置狀態。
   static const deviceStatus = '3c8b0005-efc1-4061-946c-e5916790df93';
+
+  /// App↔ESP32,Read/Write:每日喝水目標與杯子容量(韌體 0.9.1 起;舊韌體沒有)。
+  static const drinkGoal = '3c8b0006-efc1-4061-946c-e5916790df93';
 }
 
 /// 規格書 §4 的 payload 編解碼。所有多位元組整數皆為 little-endian。
@@ -74,6 +77,37 @@ class CupProtocol {
 
   /// ACK:Byte 0 = ACK type。
   static List<int> encodeAck([int type = ackReceivedOk]) => [type];
+
+  /// 喝水目標 …06 的範圍(韌體 BLE_PROTOCOL.md §3.2);超出範圍韌體回錯誤、不採用。
+  static const drinkGoalMinMl = 100;
+  static const drinkGoalMaxMl = 10000;
+  static const cupCapacityMinMl = 50;
+  static const cupCapacityMaxMl = 3000;
+
+  /// 喝水目標 …06:Byte 0-1 每日目標 mL、Byte 2-3 杯子容量 mL(uint16 LE)。
+  ///
+  /// [dailyGoalMl] 為 null(照護系統尚未設定目標)時:[canClear](韌體 ≥ 0.9.2)
+  /// 寫目標 0 = 清除水杯的舊目標;否則不寫。超出範圍一律回 null(不寫),
+  /// 不截斷成別的數字。
+  static List<int>? encodeDrinkGoal({
+    required int? dailyGoalMl,
+    required int capacityMl,
+    required bool canClear,
+  }) {
+    if (capacityMl < cupCapacityMinMl || capacityMl > cupCapacityMaxMl) {
+      return null;
+    }
+    final int goal;
+    if (dailyGoalMl == null) {
+      if (!canClear) return null;
+      goal = 0;
+    } else if (dailyGoalMl < drinkGoalMinMl || dailyGoalMl > drinkGoalMaxMl) {
+      return null;
+    } else {
+      goal = dailyGoalMl;
+    }
+    return [goal & 0xFF, goal >> 8, capacityMl & 0xFF, capacityMl >> 8];
+  }
 
   /// DRINK_EVENT 的 ACK(3 bytes):`[0x07, seq 低 8 bits, seq 高 3 bits]`。
   /// 韌體收到 seq 相符的 ACK 才把事件從 flash 刪除。

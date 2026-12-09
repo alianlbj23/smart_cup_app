@@ -27,6 +27,15 @@ class FakeBleService implements BleService {
   /// 設定後 writeDrinkEventAck() 一律以此例外失敗。
   BleException? drinkAckError;
 
+  /// writeDrinkGoal() 寫進去的 payload(依序)。
+  final List<List<int>> drinkGoalWrites = [];
+
+  /// false = 模擬沒有 …06 的舊韌體(writeDrinkGoal 回傳 false)。
+  bool hasDrinkGoal = true;
+
+  /// 設定後 writeDrinkGoal() 一律以此例外失敗(模擬水杯回錯誤)。
+  BleException? drinkGoalError;
+
   /// readDeviceStatus() 回傳的狀態。
   DeviceStatus deviceStatus = const DeviceStatus(batteryPercent: 80);
   int disconnectCount = 0;
@@ -99,6 +108,16 @@ class FakeBleService implements BleService {
   Future<void> writeTimeSync(int unixTimestamp) async {
     _requireConnected();
     timeSyncs.add(unixTimestamp);
+  }
+
+  @override
+  Future<bool> writeDrinkGoal(List<int> payload) async {
+    _requireConnected();
+    if (!hasDrinkGoal) return false;
+    final error = drinkGoalError;
+    if (error != null) throw error;
+    drinkGoalWrites.add(List.of(payload));
+    return true;
   }
 
   @override

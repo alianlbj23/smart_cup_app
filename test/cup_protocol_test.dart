@@ -299,4 +299,58 @@ void main() {
       expect(s.firmwareVersion, const FirmwareVersion(0, 9, 0));
     });
   });
+
+  group('喝水目標 …06 編碼(韌體 0.9.1 / 0.9.2)', () {
+    List<int>? enc(int? goal, int cap, {bool canClear = false}) =>
+        CupProtocol.encodeDrinkGoal(
+            dailyGoalMl: goal, capacityMl: cap, canClear: canClear);
+
+    test('characteristic UUID', () {
+      expect(CupGatt.drinkGoal, '3c8b0006-efc1-4061-946c-e5916790df93');
+    });
+
+    test('每日目標、杯子容量各 uint16 LE:2000 / 500 → D0 07 F4 01', () {
+      expect(enc(2000, 500), [0xD0, 0x07, 0xF4, 0x01]);
+      expect(enc(1500, 276), [0xDC, 0x05, 0x14, 0x01]);
+    });
+
+    test('範圍的兩端都可以寫', () {
+      expect(enc(100, 50), [100, 0, 50, 0]);
+      expect(enc(10000, 3000), [0x10, 0x27, 0xB8, 0x0B]);
+    });
+
+    test('超出韌體範圍:不寫(null),不會截斷成別的數字', () {
+      expect(enc(99, 276), isNull);
+      expect(enc(10001, 276), isNull);
+      expect(enc(1500, 49), isNull);
+      expect(enc(1500, 3001), isNull);
+    });
+
+    test('沒有目標、韌體 ≥ 0.9.2:寫 00 00 + 容量,清掉水杯的舊目標', () {
+      expect(enc(null, 276, canClear: true), [0x00, 0x00, 0x14, 0x01]);
+    });
+
+    test('沒有目標、舊韌體(不支援清除):不寫', () {
+      expect(enc(null, 276), isNull);
+    });
+
+    test('清除時容量一樣要在 50～3000,否則不寫', () {
+      expect(enc(null, 49, canClear: true), isNull);
+      expect(enc(null, 3001, canClear: true), isNull);
+    });
+
+    test('目標 0 不是「清除」的寫法:不寫', () {
+      expect(enc(0, 276, canClear: true), isNull);
+    });
+  });
+
+  test('韌體 ≥ 0.9.2 才能清除喝水目標', () {
+    DeviceStatus at(int minor, int patch) =>
+        CupProtocol.decodeDeviceStatus([80, 0, minor, patch]);
+    expect(at(9, 1).firmwareCanClearDrinkGoal, isFalse);
+    expect(at(9, 2).firmwareCanClearDrinkGoal, isTrue);
+    expect(at(10, 0).firmwareCanClearDrinkGoal, isTrue);
+    expect(const DeviceStatus(batteryPercent: 80).firmwareCanClearDrinkGoal,
+        isFalse);
+  });
 }

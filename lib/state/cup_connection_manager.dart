@@ -567,6 +567,14 @@ class CupConnectionManager extends ChangeNotifier {
     });
   }
 
+  /// 寫喝水目標 …06([CupProtocol.encodeDrinkGoal] 編好的 payload)。
+  ///
+  /// 沒連線或水杯沒有 …06(舊韌體)回傳 false;水杯拒絕時丟 [BleException]。
+  Future<bool> writeDrinkGoal(List<int> payload) async {
+    if (!_linkUp) return false;
+    return _ble.writeDrinkGoal(payload);
+  }
+
   /// 確認一筆 DRINK_EVENT:寫入 3-byte ACK `[0x07, seq 低 8 bits, seq 高 3 bits]`,
   /// 韌體收到才從 flash 刪除。重複收到的事件也要呼叫(韌體沒收到上一次的 ACK)。
   ///

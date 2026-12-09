@@ -307,6 +307,9 @@ class FirmwareVersion implements Comparable<FirmwareVersion> {
   /// 從這一版起由韌體偵測喝水/加水並送 DRINK_EVENT(0x07)。
   static const drinkEvents = FirmwareVersion(0, 3, 0);
 
+  /// 從這一版起喝水目標 …06 可以寫目標 0 = 清除。
+  static const drinkGoalClear = FirmwareVersion(0, 9, 2);
+
   final int major;
   final int minor;
   final int patch;
@@ -358,6 +361,12 @@ class DeviceStatus {
   final bool? charging;
 
   bool get batteryKnown => batteryPercent != null;
+
+  /// 韌體是否能清除喝水目標(…06 寫目標 0;版本 ≥ 0.9.2)。
+  bool get firmwareCanClearDrinkGoal {
+    final v = firmwareVersion;
+    return v != null && v >= FirmwareVersion.drinkGoalClear;
+  }
 
   /// 韌體是否自己偵測喝水(版本 ≥ 0.3.0)。是的話 App 要關掉自己的偵測,否則重複計算。
   bool get firmwareDetectsDrinks {
@@ -431,6 +440,11 @@ abstract interface class BleService {
   Future<void> disconnect();
 
   Future<void> writeTimeSync(int unixTimestamp);
+
+  /// 寫喝水目標 …06([CupProtocol.encodeDrinkGoal] 編好的 4 bytes)。
+  /// 水杯沒有這個 characteristic(韌體 0.9.0 以前)時不寫,回傳 false;
+  /// 寫入被拒絕(例如範圍外)時丟 [BleException]。
+  Future<bool> writeDrinkGoal(List<int> payload);
 
   Future<void> writeAck();
 

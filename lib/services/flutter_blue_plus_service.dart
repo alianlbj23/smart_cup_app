@@ -27,6 +27,7 @@ class FlutterBluePlusService implements BleService {
   static final _dataUuid = Guid(CupGatt.dataNotify);
   static final _ackUuid = Guid(CupGatt.ack);
   static final _statusUuid = Guid(CupGatt.deviceStatus);
+  static final _drinkGoalUuid = Guid(CupGatt.drinkGoal);
 
   final _stateCtrl = StreamController<BleConnectionState>.broadcast();
   final _scanCtrl = StreamController<List<BleDeviceInfo>>.broadcast();
@@ -41,6 +42,9 @@ class FlutterBluePlusService implements BleService {
   BluetoothCharacteristic? _timeSyncChar;
   BluetoothCharacteristic? _ackChar;
   BluetoothCharacteristic? _statusChar;
+
+  /// 喝水目標 …06;舊韌體沒有,為 null。
+  BluetoothCharacteristic? _drinkGoalChar;
 
   int _scanGen = 0;
   Completer<void>? _scanDone;
@@ -244,6 +248,10 @@ class FlutterBluePlusService implements BleService {
       final data = find(_dataUuid);
       final ack = find(_ackUuid);
       final status = find(_statusUuid);
+      // 喝水目標 …06(韌體 0.9.1 起):找不到就略過,不算錯誤
+      final drinkGoal = service.characteristics
+          .where((c) => c.characteristicUuid == _drinkGoalUuid)
+          .firstOrNull;
 
       device.cancelWhenDisconnected(data.onValueReceived.listen(_onDataRaw));
       await data.setNotifyValue(true);
@@ -257,6 +265,7 @@ class FlutterBluePlusService implements BleService {
       _timeSyncChar = timeSync;
       _ackChar = ack;
       _statusChar = status;
+      _drinkGoalChar = drinkGoal;
       _emit(BleConnectionState.ready);
     } catch (e) {
       if (identical(_device, device)) {
@@ -329,6 +338,7 @@ class FlutterBluePlusService implements BleService {
     _timeSyncChar = null;
     _ackChar = null;
     _statusChar = null;
+    _drinkGoalChar = null;
   }
 
   // ---------------------------------------------------------------- 讀寫
@@ -336,6 +346,15 @@ class FlutterBluePlusService implements BleService {
   @override
   Future<void> writeTimeSync(int unixTimestamp) =>
       _write(_timeSyncChar, CupProtocol.encodeTimeSync(unixTimestamp));
+
+  @override
+  Future<bool> writeDrinkGoal(List<int> payload) async {
+    _requireReady(_statusChar); // 沒連線時一樣丟 notConnected
+    final c = _drinkGoalChar;
+    if (c == null) return false;
+    await _write(c, payload);
+    return true;
+  }
 
   @override
   Future<void> writeAck() => _write(_ackChar, CupProtocol.encodeAck());
