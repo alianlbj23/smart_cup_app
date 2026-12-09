@@ -1,6 +1,6 @@
 # smart_cup_app（智慧水杯）
 
-透過 BLE 連線 ESP32-C6 智慧水杯，顯示水量、姿態、飲水紀錄與統計的 Flutter App（版本 1.1.5）；可以連結照護系統，把飲水紀錄傳給照護人員。
+透過 BLE 連線 ESP32-C6 智慧水杯，顯示水量、姿態、飲水紀錄與統計的 Flutter App（版本 1.1.6）；可以連結照護系統，把飲水紀錄傳給照護人員。
 
 - BLE：`flutter_blue_plus`（只在 [lib/services/flutter_blue_plus_service.dart](lib/services/flutter_blue_plus_service.dart) 使用）
 - 本地儲存：飲水紀錄用 SQLite（`drift`，見[飲水紀錄與統計](#飲水紀錄與統計)）；記住的水杯用 `shared_preferences`
@@ -287,7 +287,7 @@ flutter build macos --release
 - 藍牙權限已設定好（2026-11-19）：
   - [DebugProfile.entitlements](macos/Runner/DebugProfile.entitlements) 和 [Release.entitlements](macos/Runner/Release.entitlements) 有 `com.apple.security.device.bluetooth`（App Sandbox 底下沒有它就掃描不到水杯）。
   - [Info.plist](macos/Runner/Info.plist) 有 `NSBluetoothAlwaysUsageDescription`，第一次啟動時系統會詢問是否允許使用藍牙，要按「允許」。不小心按了拒絕的話，到「系統設定 → 隱私權與安全性 → 藍牙」打開。
-- **連結照護系統在 macOS 上還不能用**：App Sandbox 底下對外連線需要 `com.apple.security.network.client` entitlement，目前兩個 entitlements 檔都還沒加（要加請一併在 Mac 上驗證）。
+- **對外連線**（1.1.6 起）：兩個 entitlements 檔都有 `com.apple.security.network.client`。App Sandbox 底下沒有它，檢查更新、連結照護系統、上傳與查詢紀錄全部連不出去（畫面只看到 `_ClientSocketException`）；[test/macos_entitlements_test.dart](test/macos_entitlements_test.dart) 會檢查它還在。1.1.5 以前的 Mac 版連不上更新伺服器，要手動到 GitHub Releases 下載 1.1.6 一次。
 - 最低支援 macOS 12.0。
 - 和 iOS 一樣，macOS 給每台裝置的 `remoteId` 是系統產生的 UUID，不是 MAC 位址，配對紀錄不能和其他平台共用。
 - 自己用的話 `flutter run -d macos` 或 `flutter build macos --release` 就好；要給別人用，需要在 Xcode 設定簽章（Signing & Capabilities 選 Team），沒簽章的 App 在別台 Mac 上會被 Gatekeeper 擋下。
