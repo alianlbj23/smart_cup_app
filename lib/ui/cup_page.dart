@@ -144,7 +144,10 @@ class CupPage extends StatelessWidget {
               // 電量:連線且讀到 Device Status 後才顯示
               if (ready && status != null) ...[
                 const SizedBox(width: 12),
-                BatteryBadge(percent: status.batteryPercent),
+                BatteryBadge(
+                  percent: status.batteryPercent,
+                  charging: status.charging == true,
+                ),
               ],
             ],
           ),

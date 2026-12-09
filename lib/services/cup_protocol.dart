@@ -54,6 +54,15 @@ class CupProtocol {
   /// Device Status 帶 BLE 位址時的最小長度(韌體 0.4.0:4 + 6 bytes)。
   static const int deviceStatusWithAddressLength = 10;
 
+  /// Device Status 帶 byte 10 旗標時的長度(韌體加上充電狀態之後)。
+  static const int deviceStatusWithFlagsLength = 11;
+
+  /// Byte 10 bit 0:充電中。
+  static const int flagCharging = 0x01;
+
+  /// Byte 10 bit 1:bit 0 是可信的判斷;0 代表韌體判斷不出來(未知)。
+  static const int flagChargingKnown = 0x02;
+
   /// Device Status Byte 0 的特殊值:電量未知(例如沒接電池)。
   static const int batteryUnknown = 0xFF;
 
@@ -152,10 +161,12 @@ class CupProtocol {
   /// Device Status(韌體 README 第 5 節、合約 §1.1):
   /// Byte 0 = 電量 %(uint8,[batteryUnknown] 代表未知),
   /// Byte 1-3 = 韌體版本 major、minor、patch,
-  /// Byte 4-9 = 水杯的 BLE 位址(韌體 0.4.0 起;顯示順序,最高位元組在前)。
+  /// Byte 4-9 = 水杯的 BLE 位址(韌體 0.4.0 起;顯示順序,最高位元組在前),
+  /// Byte 10 = 旗標(bit 0 充電中、bit 1 bit 0 可信、其他保留)。
   ///
   /// 0..100 以外的電量值(含 0xFF)都視為未知,不會顯示成 255% 之類的數字。
-  /// 長度不到 [deviceStatusWithAddressLength](舊韌體)時沒有 BLE 位址。
+  /// 長度不到 [deviceStatusWithAddressLength](舊韌體)時沒有 BLE 位址;
+  /// 不到 [deviceStatusWithFlagsLength] 或 bit 1 = 0 時充電狀態未知(null)。
   static DeviceStatus decodeDeviceStatus(List<int> raw) {
     if (raw.length < deviceStatusLength) {
       throw FormatException(
@@ -171,8 +182,16 @@ class CupProtocol {
           ? _bleAddress(raw.sublist(deviceStatusLength,
               deviceStatusWithAddressLength))
           : null,
+      charging: raw.length >= deviceStatusWithFlagsLength
+          ? _charging(raw[deviceStatusWithFlagsLength - 1] & 0xFF)
+          : null,
     );
   }
+
+  /// Byte 10 → 充電中 / 沒在充電 / 未知(null)。保留的 bit 不看。
+  static bool? _charging(int flags) => flags & flagChargingKnown == 0
+      ? null
+      : flags & flagCharging != 0;
 
   /// 6 bytes → `58:E6:C5:12:E0:CE`。全 0 或全 FF(韌體沒填)視為沒有位址。
   static String? _bleAddress(List<int> bytes) {

@@ -204,13 +204,14 @@ App 的休眠畫面（[lib/ui/doze_banner.dart](lib/ui/doze_banner.dart)，夜�
 - 收到最後一筆休眠 STATE 後超過 25 秒（約 3 次 keepalive）沒再收到，就不再當作休眠，回到一般的「資料過期」判斷。
 - 收到 STATE=0（喚醒）後畫面回到即時顯示；過期判斷從喚醒那一刻起算，喚醒瞬間不會閃「資料過期」。
 
-**Device Status**（Read / Notify）至少 4 bytes，韌體 0.4.0 起 10 bytes（Read 與 Notify 都一樣；位址還沒準備好時韌體只回 4 bytes）：
+**Device Status**（Read / Notify）至少 4 bytes，韌體 0.4.0 起 10 bytes，加上充電狀態的韌體 11 bytes（Read 與 Notify 都一樣；位址還沒準備好時韌體只回 4 bytes）：
 
 | Byte | 內容 |
 | --- | --- |
 | 0 | 電量 %（uint8，0..100）；**`0xFF` = 未知**（例如沒接電池），App 顯示「電量 --」 |
 | 1..3 | 韌體版本 major、minor、patch。≥ 0.3.0 時 App 關掉自己的喝水偵測，事件只來自韌體 |
 | 4..9 | 水杯的 BLE 位址 6 bytes，**顯示順序**（最高位元組在前，不用反轉）。長度 ≥ 10 時 App 組成大寫、冒號分隔的字串（`58 E6 C5 12 E0 CE` → `58:E6:C5:12:E0:CE`），記在 `cups.ble_address`，連結照護系統時當 `cup_hardware_id`（iOS 拿不到 BLE 位址，只能靠這個）。全 0 或全 FF 視為沒有 |
+| 10 | 旗標：bit 0 = 充電中、bit 1 = bit 0 可信（0 = 未知）、bit 2..7 保留。App 只看 `flags & 0x03`：`0x03` 電池圖示換成充電圖示、小字「充電中」；`0x02`、bit 1 = 0、或長度 < 11（舊韌體、4 bytes）都不顯示。狀態或電量一變韌體就 Notify。充電中 byte 0 的電量會被墊高，拔掉後掉回來，屬正常現象 |
 
 ## 共通環境
 

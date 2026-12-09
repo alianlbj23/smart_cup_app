@@ -340,6 +340,7 @@ class DeviceStatus {
     required this.batteryPercent,
     this.firmwareVersion,
     this.bleAddress,
+    this.charging,
   });
 
   /// 電量 0..100 %;未知(韌體送 0xFF,例如沒接電池)時為 null。
@@ -351,6 +352,10 @@ class DeviceStatus {
   /// 水杯的 BLE 位址(大寫、冒號分隔,例如 `58:E6:C5:12:E0:CE`),韌體 0.4.0 起提供;
   /// 舊韌體為 null。iOS 拿不到 BLE 位址,只能靠這個當 `cup_hardware_id`。
   final String? bleAddress;
+
+  /// 充電中 true、沒在充電 false;舊韌體或韌體判斷不出來時為 null。
+  /// 充電中電量 % 會被墊高,拔掉後會掉回來(韌體說明)。
+  final bool? charging;
 
   bool get batteryKnown => batteryPercent != null;
 

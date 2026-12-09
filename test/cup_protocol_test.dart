@@ -262,4 +262,41 @@ void main() {
     expect(
         CupProtocol.decodeDeviceStatus([200, 0, 0, 0]).batteryKnown, isFalse);
   });
+
+  group('Device Status:byte 10 充電旗標', () {
+    // byte 0 電量、1..3 版本、4..9 BLE 位址、10 flags(bit0 充電中、bit1 判斷可信)
+    List<int> status(int flags) =>
+        [80, 0, 9, 0, 0x58, 0xE6, 0xC5, 0x12, 0xE0, 0xCE, flags];
+
+    test('bit1=1、bit0=1:充電中', () {
+      expect(CupProtocol.decodeDeviceStatus(status(0x03)).charging, isTrue);
+    });
+
+    test('bit1=1、bit0=0:沒有在充電', () {
+      expect(CupProtocol.decodeDeviceStatus(status(0x02)).charging, isFalse);
+    });
+
+    test('bit1=0:韌體判斷不出來,當作未知', () {
+      expect(CupProtocol.decodeDeviceStatus(status(0x01)).charging, isNull);
+      expect(CupProtocol.decodeDeviceStatus(status(0x00)).charging, isNull);
+    });
+
+    test('保留的 bit 不影響判斷', () {
+      expect(CupProtocol.decodeDeviceStatus(status(0xFB)).charging, isTrue);
+      expect(CupProtocol.decodeDeviceStatus(status(0xFE)).charging, isFalse);
+    });
+
+    test('舊韌體(10 或 4 bytes)沒有 byte 10:未知', () {
+      expect(CupProtocol.decodeDeviceStatus(status(0x03).sublist(0, 10)).charging,
+          isNull);
+      expect(CupProtocol.decodeDeviceStatus([80, 0, 9, 0]).charging, isNull);
+    });
+
+    test('加了 byte 10,其他欄位照舊', () {
+      final s = CupProtocol.decodeDeviceStatus(status(0x03));
+      expect(s.batteryPercent, 80);
+      expect(s.bleAddress, '58:E6:C5:12:E0:CE');
+      expect(s.firmwareVersion, const FirmwareVersion(0, 9, 0));
+    });
+  });
 }
