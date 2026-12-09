@@ -152,6 +152,18 @@ void main() {
     expect(find.byIcon(Icons.battery_alert), findsOneWidget);
   });
 
+  testWidgets('水杯回報充電中(byte 10 = 0x03)也只顯示電量,不顯示充電圖示', (tester) async {
+    // 韌體 0.9.1:水杯讀不到有沒有插電,插充電頭約 10 分鐘才判斷得出來,App 不顯示充電狀態。
+    await pumpApp(tester, const Size(1400, 1000));
+    ble.deviceStatus = const DeviceStatus(batteryPercent: 45, charging: true);
+    await pairCup(tester);
+
+    expect(find.text('45%'), findsOneWidget);
+    expect(find.text('電量'), findsOneWidget);
+    expect(find.byIcon(Icons.battery_charging_full), findsNothing);
+    expect(find.text('充電中'), findsNothing);
+  });
+
   testWidgets('水杯姿態面板:未連線顯示 --,收到資料後顯示傾斜角與姿態標籤',
       (tester) async {
     await pumpApp(tester, const Size(1400, 1000));

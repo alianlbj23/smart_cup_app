@@ -1,6 +1,6 @@
 # smart_cup_app（智慧水杯）
 
-透過 BLE 連線 ESP32-C6 智慧水杯，顯示水量、姿態、飲水紀錄與統計的 Flutter App（版本 1.1.7）；可以連結照護系統，把飲水紀錄傳給照護人員。
+透過 BLE 連線 ESP32-C6 智慧水杯，顯示水量、姿態、飲水紀錄與統計的 Flutter App（版本 1.1.8）；可以連結照護系統，把飲水紀錄傳給照護人員。
 
 - BLE：`flutter_blue_plus`（只在 [lib/services/flutter_blue_plus_service.dart](lib/services/flutter_blue_plus_service.dart) 使用）
 - 本地儲存：飲水紀錄用 SQLite（`drift`，見[飲水紀錄與統計](#飲水紀錄與統計)）；記住的水杯用 `shared_preferences`
@@ -33,7 +33,7 @@
 | 1.0.0（2026-11-19 起） | 0.2.0 | 支援 WATER、POSE、ATTITUDE（0x05）、STATE（0x06，休眠中）與電量未知（0xFF）；韌體休眠時 BLE 連線不斷。喝水由 App 自己偵測（`DrinkDetector`） |
 | 1.1.0（2026-11-25 起） | 0.3.0 | 加上 DRINK_EVENT（0x07）：喝水／加水由韌體偵測，斷線時存在水杯的 flash、連上後補傳；App 回 3-byte ACK 並去重，關掉自己的偵測 |
 | 1.1.0 | 0.4.0 | Device Status 多 6 bytes BLE 位址（連結照護系統時當 `cup_hardware_id`）；直立不動時水位下降（用吸管喝）也會產生喝水事件，休眠中也會 |
-| 1.1.5 | 加上充電狀態的韌體 | Device Status 多 1 byte 旗標（byte 10），充電中 App 顯示充電圖示；舊韌體不送，App 照舊顯示電量 |
+| 1.1.5 | 加上充電狀態的韌體 | Device Status 多 1 byte 旗標（byte 10），充電中 App 顯示充電圖示（1.1.8 起不顯示，只顯示電量）；舊韌體不送，App 照舊顯示電量 |
 | 1.1.7 | 0.9.1／0.9.2 | 連上後把每日目標與杯子容量寫進水杯（`…06`），水杯用來決定要不要亮黃燈提醒喝水；0.9.2 起照護系統沒設定目標時寫目標 0 清除。0.9.0 以前沒有 `…06`，App 略過 |
 
 App 1.1.0 同時支援以上三個韌體版本：看 Device Status 的版本號決定由誰偵測喝水（≥ 0.3.0 韌體；< 0.3.0 App）。舊的 App（1.0.0）接 0.3.0 以上的韌體時不認得 0x07，事件會留在水杯的 flash 裡，而且 App 自己的偵測仍在跑。
@@ -214,7 +214,7 @@ App 的休眠畫面（[lib/ui/doze_banner.dart](lib/ui/doze_banner.dart)，夜�
 | 0 | 電量 %（uint8，0..100）；**`0xFF` = 未知**（例如沒接電池），App 顯示「電量 --」 |
 | 1..3 | 韌體版本 major、minor、patch。≥ 0.3.0 時 App 關掉自己的喝水偵測，事件只來自韌體 |
 | 4..9 | 水杯的 BLE 位址 6 bytes，**顯示順序**（最高位元組在前，不用反轉）。長度 ≥ 10 時 App 組成大寫、冒號分隔的字串（`58 E6 C5 12 E0 CE` → `58:E6:C5:12:E0:CE`），記在 `cups.ble_address`，連結照護系統時當 `cup_hardware_id`（iOS 拿不到 BLE 位址，只能靠這個）。全 0 或全 FF 視為沒有 |
-| 10 | 旗標：bit 0 = 充電中、bit 1 = bit 0 可信（0 = 未知）、bit 2..7 保留。App 只看 `flags & 0x03`：`0x03` 電池圖示換成充電圖示、小字「充電中」；`0x02`、bit 1 = 0、或長度 < 11（舊韌體、4 bytes）都不顯示。狀態或電量一變韌體就 Notify。充電中 byte 0 的電量會被墊高，拔掉後掉回來，屬正常現象 |
+| 10 | 旗標：bit 0 = 充電中、bit 1 = bit 0 可信（0 = 未知）、bit 2..7 保留。App 1.1.5～1.1.7 在 `0x03` 時顯示充電圖示；**1.1.8 起不顯示充電狀態**，只顯示 byte 0 的電量（韌體 0.9.1 建議：水杯讀不到有沒有插電，插充電頭約 10 分鐘才判斷得出來，不適合給使用者看；水杯自己用它修正電量 % 和決定藍燈／綠燈）。App 仍會解讀這個 byte（`DeviceStatus.charging`），只是畫面不用。狀態或電量一變韌體就 Notify。充電中 byte 0 的電量會被墊高，拔掉後掉回來，屬正常現象 |
 
 **喝水目標 `…06`**（Read／Write，韌體 0.9.1 起；舊韌體沒有這個 characteristic，App 略過）：Byte 0..1 每日目標 mL、Byte 2..3 杯子容量 mL（uint16 LE）。範圍：目標 100～10000、容量 50～3000，超出範圍水杯回 ATT 錯誤 `0x0E`、繼續用舊值。由 [lib/state/drink_goal_sync.dart](lib/state/drink_goal_sync.dart) 負責：
 

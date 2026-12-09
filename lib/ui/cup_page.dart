@@ -144,10 +144,9 @@ class CupPage extends StatelessWidget {
               // 電量:連線且讀到 Device Status 後才顯示
               if (ready && status != null) ...[
                 const SizedBox(width: 12),
-                BatteryBadge(
-                  percent: status.batteryPercent,
-                  charging: status.charging == true,
-                ),
+                // 只顯示電量,不顯示充電狀態:韌體讀不到有沒有插電,插充電頭約 10 分鐘
+                // 才判斷得出來(韌體 0.9.1 建議 App 忽略 Device Status byte 10)。
+                BatteryBadge(percent: status.batteryPercent),
               ],
             ],
           ),
