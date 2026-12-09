@@ -8,7 +8,7 @@ void main() {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     final version =
         RegExp(r'^version:\s*(\S+)$', multiLine: true).firstMatch(pubspec)![1]!;
-    expect(version, '1.1.8+10');
+    expect(version, '1.1.9+11');
     expect(appVersion, version.split('+').first);
   });
 }
