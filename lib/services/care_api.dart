@@ -291,6 +291,134 @@ class CareStatusReport {
 }
 
 /// `POST cup/status/` 的結果。
+/// 過往紀錄的一筆(`GET cup/stats/?range=day` 的 `events`;合約 §2.2)。
+class CareHistoryEvent {
+  const CareHistoryEvent({
+    required this.id,
+    required this.clientEventId,
+    required this.time,
+    required this.kind,
+    required this.ml,
+    required this.source,
+    required this.status,
+    required this.timeEstimated,
+    required this.addedOnServer,
+  });
+
+  final int id;
+  final String clientEventId;
+  final DateTime time;
+
+  /// `drink`、`refill`、`discard`;照原樣保留,由呼叫端決定認不認得。
+  final String kind;
+  final int ml;
+  final String source;
+  final String status;
+  final bool timeEstimated;
+
+  /// true = 不是 App 上傳的(網頁補記、照護系統匯入)。
+  final bool addedOnServer;
+
+  factory CareHistoryEvent._fromJson(Object? raw) {
+    if (raw is! Map) throw const FormatException('events 的項目不是物件');
+    final time = DateTime.tryParse(_string(raw, 'time'));
+    if (time == null) throw const FormatException('time 不是 ISO 時間');
+    return CareHistoryEvent(
+      id: _int(raw, 'id'),
+      clientEventId: _string(raw, 'client_event_id'),
+      time: time,
+      kind: _string(raw, 'kind'),
+      ml: _int(raw, 'ml'),
+      source: _string(raw, 'source'),
+      status: _string(raw, 'status'),
+      timeEstimated: raw['time_estimated'] == true,
+      addedOnServer: raw['added_on_server'] == true,
+    );
+  }
+}
+
+/// 過往紀錄裡的一天(週、月的 `days` 每一列;日檢視的開頭幾個欄位)。
+class CareDayRow {
+  const CareDayRow({
+    required this.date,
+    required this.status,
+    required this.totalMl,
+    required this.goalMl,
+  });
+
+  final DateTime date;
+
+  /// `ok`、`no_data`、`no_link`(合約 §3.2)。
+  final String status;
+
+  /// 沒有資料的日子是 null(顯示「無紀錄」,不是 0)。
+  final int? totalMl;
+  final int? goalMl;
+
+  bool get hasData => totalMl != null;
+
+  factory CareDayRow._fromJson(Object? raw) {
+    if (raw is! Map) throw const FormatException('days 的項目不是物件');
+    return CareDayRow(
+      date: _date(raw, 'date'),
+      status: _string(raw, 'status'),
+      totalMl: _optionalInt(raw, 'total_ml'),
+      goalMl: _optionalInt(raw, 'goal_ml'),
+    );
+  }
+}
+
+/// 過往的一天(`GET cup/stats/?range=day`)。
+class CareDayHistory extends CareDayRow {
+  const CareDayHistory({
+    required super.date,
+    required super.status,
+    required super.totalMl,
+    required super.goalMl,
+    required this.events,
+  });
+
+  /// 不含已刪除的紀錄,依時間排序。
+  final List<CareHistoryEvent> events;
+}
+
+/// 過往的一週或一個月(`GET cup/stats/?range=week|month`)。
+class CarePeriodHistory {
+  const CarePeriodHistory({required this.days});
+
+  /// 到今天為止的每一天;今天之後的日子不會有。
+  final List<CareDayRow> days;
+}
+
+String _string(Map raw, String key) {
+  final v = raw[key];
+  if (v is! String) throw FormatException('$key 不是字串');
+  return v;
+}
+
+int _int(Map raw, String key) {
+  final v = raw[key];
+  if (v is! int) throw FormatException('$key 不是整數');
+  return v;
+}
+
+int? _optionalInt(Map raw, String key) {
+  final v = raw[key];
+  if (v == null) return null;
+  if (v is! int) throw FormatException('$key 不是整數');
+  return v;
+}
+
+DateTime _date(Map raw, String key) {
+  final v = _string(raw, key);
+  final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(v);
+  if (m == null) throw FormatException('$key 不是 YYYY-MM-DD');
+  return DateTime(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!));
+}
+
+String _dayParam(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
 class CareStatusReply {
   const CareStatusReply({
     required this.goal,
@@ -534,6 +662,41 @@ class CareApi {
     });
   }
 
+  /// 這個 token 綁定的住民某一天的紀錄(過往的日子以照護系統為準;合約 §2.2)。
+  Future<CareDayHistory> dayHistory(Uri base, String token, DateTime day) async {
+    const path = '$_cup/stats/';
+    final data = await _send('GET', base, path,
+        token: token, query: {'range': 'day', 'date': _dayParam(day)});
+    return _parse(path, () {
+      final row = CareDayRow._fromJson(data);
+      final events = data['events'];
+      if (events is! List) throw const FormatException('events 不是陣列');
+      return CareDayHistory(
+        date: row.date,
+        status: row.status,
+        totalMl: row.totalMl,
+        goalMl: row.goalMl,
+        events: [for (final e in events) CareHistoryEvent._fromJson(e)],
+      );
+    });
+  }
+
+  /// 包含 [day] 的那一週(週一起)或那個月;[range] 是 `week` 或 `month`。
+  Future<CarePeriodHistory> periodHistory(
+      Uri base, String token, String range, DateTime day) async {
+    if (range != 'week' && range != 'month') {
+      throw ArgumentError.value(range, 'range', '只能是 week 或 month');
+    }
+    const path = '$_cup/stats/';
+    final data = await _send('GET', base, path,
+        token: token, query: {'range': range, 'date': _dayParam(day)});
+    return _parse(path, () {
+      final days = data['days'];
+      if (days is! List) throw const FormatException('days 不是陣列');
+      return CarePeriodHistory(days: [for (final d in days) CareDayRow._fromJson(d)]);
+    });
+  }
+
   /// 回報 App 與水杯的狀態;回傳 Server 目前的每日目標。
   Future<CareStatusReply> postStatus(
     Uri base,
@@ -594,8 +757,9 @@ class CareApi {
     String path, {
     String? token,
     Map<String, Object?>? body,
+    Map<String, String>? query,
   }) async {
-    final url = base.replace(path: '${base.path}$path');
+    final url = base.replace(path: '${base.path}$path', queryParameters: query);
     // 逾時的時候用 abortTrigger 真的中止連線,不讓它在背景繼續跑。
     final abort = Completer<void>();
     final request = http.AbortableRequest(method, url,

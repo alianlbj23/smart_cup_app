@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../data/intake_repository.dart';
+import '../services/care_api.dart' show CareApiException;
 import '../state/intake_stats.dart';
+import '../state/server_history.dart';
 import 'stats/chart_style.dart';
 import 'stats/day_charts.dart';
 import 'stats/event_dialog.dart';
@@ -11,8 +13,9 @@ import 'stats/indicators.dart';
 import 'stats/period_chart.dart';
 import 'theme.dart';
 
+export '../state/server_history.dart' show StatsRange;
+
 /// 統計檢視的範圍。
-enum StatsRange { day, week, month }
 
 /// 飲水統計:日 / 週 / 月。
 ///
@@ -20,9 +23,13 @@ enum StatsRange { day, week, month }
 /// 本身不含 Scaffold,放在 AppShell 的內容區即可;刪除後的「復原」提示
 /// 需要上層有 ScaffoldMessenger(MaterialApp 預設就有)。
 class StatsPage extends StatefulWidget {
-  const StatsPage({super.key, required this.repo, this.clock});
+  const StatsPage({super.key, required this.repo, this.history, this.clock});
 
   final IntakeRepository repo;
+
+  /// 已連結照護系統時,過往的日子向它查(今天以裝置為準,過往以照護系統為準)。
+  /// null 或沒連結時一律用本機紀錄。
+  final ServerHistory? history;
   final DateTime Function()? clock;
 
   @override
@@ -44,6 +51,18 @@ class _StatsPageState extends State<StatsPage> {
   /// 目前範圍內,因為是連結照護系統之前的紀錄而沒有計入的筆數。
   int _hiddenBeforeLink = 0;
 
+  /// 目前的資料來自照護系統(過往的日子):只能看,不能改。
+  bool _fromServer = false;
+
+  /// 向照護系統查詢失敗時的說明;不改用本機資料。
+  String? _serverError;
+
+  /// 照護系統那邊加入的紀錄(網頁補記等)的 id。
+  Set<String> _serverAdded = const {};
+
+  /// 照護系統那一天的目標(過往的日子以照護系統為準)。
+  int? _serverGoalMl;
+
   /// 目前資料對應的範圍與起日;和畫面選擇不同時表示正在載入新資料,
   /// 先以半透明保留舊畫面,避免閃爍。
   (StatsRange, DateTime)? _loadedFor;
@@ -57,6 +76,23 @@ class _StatsPageState extends State<StatsPage> {
     super.initState();
     _anchor = _today;
     widget.repo.addListener(_load);
+    _listenHistory(widget.history, true);
+    _load();
+  }
+
+  /// 連結狀態改變(連結、解除)時重新載入。
+  void _listenHistory(ServerHistory? h, bool add) {
+    if (h is Listenable) {
+      final l = h as Listenable;
+      add ? l.addListener(_onLinkChanged) : l.removeListener(_onLinkChanged);
+    }
+  }
+
+  bool? _wasLinked;
+  void _onLinkChanged() {
+    final linked = widget.history?.linked;
+    if (linked == _wasLinked) return;
+    _wasLinked = linked;
     _load();
   }
 
@@ -66,13 +102,18 @@ class _StatsPageState extends State<StatsPage> {
     if (old.repo != widget.repo) {
       old.repo.removeListener(_load);
       widget.repo.addListener(_load);
-      _load();
     }
+    if (old.history != widget.history) {
+      _listenHistory(old.history, false);
+      _listenHistory(widget.history, true);
+    }
+    if (old.repo != widget.repo || old.history != widget.history) _load();
   }
 
   @override
   void dispose() {
     widget.repo.removeListener(_load);
+    _listenHistory(widget.history, false);
     super.dispose();
   }
 
@@ -88,6 +129,13 @@ class _StatsPageState extends State<StatsPage> {
     final gen = ++_generation;
     final range = _range;
     final p = _period;
+    final history = widget.history;
+    _wasLinked = history?.linked;
+    if (history != null &&
+        usesServer(linked: history.linked, range: range, from: p.from, today: _today)) {
+      await _loadFromServer(history, gen, range, p);
+      return;
+    }
     final hidden = await widget.repo.hiddenBeforeLinkCount(p.from, p.to);
     if (range == StatsRange.day) {
       final events = await widget.repo.eventsOnDay(p.from);
@@ -96,6 +144,9 @@ class _StatsPageState extends State<StatsPage> {
         _events = events;
         _hiddenBeforeLink = hidden;
         _loadedFor = (range, p.from);
+        _fromServer = false;
+        _serverError = null;
+        _serverAdded = const {};
       });
     } else {
       final totals = await widget.repo.dailyTotals(p.from, p.to);
@@ -104,8 +155,54 @@ class _StatsPageState extends State<StatsPage> {
         _totals = totals;
         _hiddenBeforeLink = hidden;
         _loadedFor = (range, p.from);
+        _fromServer = false;
+        _serverError = null;
       });
     }
+  }
+
+  /// 過往的日子:向照護系統查。查不到就直接說,不改用本機資料(使用者 2026-12-09)。
+  Future<void> _loadFromServer(
+      ServerHistory history, int gen, StatsRange range, _Period p) async {
+    try {
+      if (range == StatsRange.day) {
+        final day = await history.day(p.from);
+        final events = eventsFromServer(day);
+        if (!mounted || gen != _generation) return;
+        setState(() {
+          _events = events;
+          _serverAdded = serverAddedIds(day, events);
+          _serverGoalMl = day.goalMl;
+          _ok(range, p);
+        });
+      } else {
+        final period = await history.period(range.name, p.from);
+        final today = (await widget.repo.dailyTotals(_today, _today))[_today] ?? 0;
+        final totals = periodTotals(period, today: _today, todayLocalMl: today);
+        if (!mounted || gen != _generation) return;
+        setState(() {
+          _totals = totals;
+          _ok(range, p);
+        });
+      }
+    } on CareApiException catch (e) {
+      debugPrint('[StatsPage] 查詢照護系統的過往紀錄失敗:$e');
+      if (!mounted || gen != _generation) return;
+      setState(() {
+        _fromServer = true;
+        _serverError = e.message;
+        _loadedFor = (range, p.from);
+        _events = range == StatsRange.day ? const [] : _events;
+        _totals = range == StatsRange.day ? _totals : const {};
+      });
+    }
+  }
+
+  void _ok(StatsRange range, _Period p) {
+    _fromServer = true;
+    _serverError = null;
+    _hiddenBeforeLink = 0;
+    _loadedFor = (range, p.from);
   }
 
   void _select(StatsRange range, DateTime anchor) {
@@ -329,7 +426,11 @@ class _StatsPageState extends State<StatsPage> {
         ),
       ];
     }
-    final children = _range == StatsRange.day ? _dayView() : _periodView();
+    final children = _serverError != null && _fromServer
+        ? [_serverErrorPanel()]
+        : _range == StatsRange.day
+            ? _dayView()
+            : _periodView();
     if (fresh) return children;
     // 換頁時先保留上一頁的畫面,資料到了再換掉。
     return [
@@ -338,13 +439,36 @@ class _StatsPageState extends State<StatsPage> {
     ];
   }
 
+  Widget _serverErrorPanel() {
+    return Panel(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Column(
+          children: [
+            const Icon(Icons.cloud_off, size: 36, color: AppColors.muted),
+            const SizedBox(height: 8),
+            const Text('目前存取不到 server 資料',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Text('過往的紀錄存放在照護系統,連上網路後再試一次。(${_serverError ?? ''})',
+                textAlign: TextAlign.center, style: mutedSmall),
+            const SizedBox(height: 12),
+            FilledButton.tonal(onPressed: _load, child: const Text('重試')),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ------------------------------------------------------------ 日
 
   List<Widget> _dayView() {
     final events = _events!;
     final day = _loadedFor!.$2;
     final s = DayStats.fromEvents(events,
-        day: day, goalMl: widget.repo.goalMl, now: _now);
+        day: day,
+        goalMl: _fromServer ? _serverGoalMl : widget.repo.goalMl,
+        now: _now);
     return [
       Panel(child: _dayTotal(s)),
       const SizedBox(height: 12),
@@ -447,15 +571,27 @@ class _StatsPageState extends State<StatsPage> {
               child: Text('紀錄',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
             ),
-            FilledButton.tonalIcon(
-              onPressed: _addManual,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('手動新增'),
-            ),
+            if (!_fromServer)
+              FilledButton.tonalIcon(
+                onPressed: _addManual,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('手動新增'),
+              ),
           ],
         ),
+        if (_fromServer)
+          const Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Text('過往的紀錄來自照護系統,只能查看;要修改請到照護系統網站。',
+                style: mutedSmall),
+          ),
         const SizedBox(height: 4),
-        if (events.isEmpty)
+        if (events.isEmpty && _fromServer)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Text('這天沒有紀錄。', style: mutedSmall),
+          )
+        else if (events.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
             child: Text(
@@ -469,6 +605,8 @@ class _StatsPageState extends State<StatsPage> {
           const Divider(),
           _EventRow(
             event: e,
+            readOnly: _fromServer,
+            addedOnServer: _serverAdded.contains(e.id),
             onTap: () => _edit(e),
             onConfirm: () => e.kind == IntakeKind.refill
                 ? _addDrinkForRefill(e)
@@ -647,10 +785,18 @@ class _EventRow extends StatelessWidget {
     required this.onTap,
     required this.onConfirm,
     required this.onReject,
+    this.readOnly = false,
+    this.addedOnServer = false,
   });
 
   final IntakeEvent event;
   final VoidCallback onTap;
+
+  /// 照護系統的過往紀錄:不能點開修改,也沒有確認按鈕。
+  final bool readOnly;
+
+  /// 不是 App 上傳、而是照護系統那邊加入的(網頁補記等)。
+  final bool addedOnServer;
 
   /// 待確認時的主要按鈕:喝水 →「確認是喝水」;加水 →「有喝,補記」。
   final VoidCallback onConfirm;
@@ -670,7 +816,7 @@ class _EventRow extends StatelessWidget {
     };
     final auto = e.source != IntakeSource.manual;
     return InkWell(
-      onTap: onTap,
+      onTap: readOnly ? null : onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(
@@ -693,7 +839,10 @@ class _EventRow extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(intakeKindLabel(e.kind)),
-                      _Badge(auto ? '自動' : '手動'),
+                      if (addedOnServer)
+                        const _Badge('照護系統加入')
+                      else
+                        _Badge(auto ? '自動' : '手動'),
                       if (uncertain) const _Badge('待確認', color: AppColors.orange),
                       // 韌體送來時沒有可信的時間(time_unknown):顯示的是 App 收到的時間。
                       if (e.timeEstimated ?? false) const _Badge('時間為估計'),
@@ -711,7 +860,7 @@ class _EventRow extends StatelessWidget {
                 ),
               ],
             ),
-            if (uncertain) ...[
+            if (uncertain && !readOnly) ...[
               if (e.kind == IntakeKind.refill)
                 const Padding(
                   padding: EdgeInsets.only(top: 2),

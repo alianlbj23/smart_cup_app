@@ -45,6 +45,9 @@ class FakeCareServer {
   FutureOr<http.Response> Function(http.Request r)? onMe;
   FutureOr<http.Response> Function(http.Request r)? onStatus;
 
+  /// `GET cup/stats/`(過往紀錄)的行為;預設回一天、沒有紀錄。
+  FutureOr<http.Response> Function(http.Request r)? onStats;
+
   /// `cup/events/` 的行為;參數是這一批的事件。預設全部回 created。
   FutureOr<http.Response> Function(List<Map<String, dynamic>> events)? onEvents;
 
@@ -157,6 +160,19 @@ class FakeCareServer {
       }
       uploadedBatches.add(events);
       return ok(resultsFor(events));
+    }
+    if (path.endsWith('/cup/stats/')) {
+      return await (onStats?.call(r) ??
+          ok({
+            'range': 'day',
+            'date': r.url.queryParameters['date'],
+            'status': 'no_data',
+            'total_ml': null,
+            'goal_ml': goalMl,
+            'rate': null,
+            'hourly_ml': List.filled(24, 0),
+            'events': <Object>[],
+          }));
     }
     if (path.endsWith('/cup/status/')) {
       statuses.add((jsonDecode(r.body) as Map).cast<String, dynamic>());

@@ -620,7 +620,7 @@ void main() {
       return dayKey(DateTime(today.year, today.month, today.day - days));
     }
 
-    appTest('上傳紀錄時帶「今天＋前 6 天」的總量,數字和統計頁相同', (t) async {
+    appTest('上傳紀錄時只帶「今天」的總量(過往以照護系統為準),數字和統計頁相同', (t) async {
       await add(ml: 100);
       await add(cupId: null, ml: 250);
       await t.pump(const Duration(seconds: 1)); // 同一個水杯同一毫秒只能有一筆
@@ -633,22 +633,31 @@ void main() {
       await startSync(t);
 
       final totals = totalsOf(eventsBody(0));
-      expect([for (final d in totals) d['date']],
-          [for (var i = 6; i >= 0; i--) dayBefore(i)]);
-      expect(totals.last,
-          {'date': dayBefore(0), 'total_ml': 350, 'drink_count': 2});
-      expect(totals.first,
-          {'date': dayBefore(6), 'total_ml': 0, 'drink_count': 0});
+      expect(totals, [
+        {'date': dayBefore(0), 'total_ml': 350, 'drink_count': 2}
+      ]);
       final today = startOfDay(now());
-      expect(totals.last['total_ml'], (await repo.dailyTotals(today, today))[today]);
+      expect(totals.single['total_ml'], (await repo.dailyTotals(today, today))[today]);
     });
 
-    appTest('狀態回報也帶每日總量', (t) async {
+    appTest('昨天的紀錄不再回報:過往的日子不會蓋掉照護系統的資料', (t) async {
+      await repo.addEvent(
+          kind: IntakeKind.drink,
+          ml: 400,
+          startedAt: now().subtract(const Duration(days: 1)),
+          cupId: 'AA:BB',
+          source: IntakeSource.manual);
+      await startSync(t);
+      expect([for (final d in totalsOf(server.statuses.first)) d['date']],
+          [dayBefore(0)]);
+    });
+
+    appTest('狀態回報也帶今天的總量', (t) async {
       await add(ml: 180);
       await startSync(t);
-      expect(totalsOf(server.statuses.first), hasLength(7));
-      expect(totalsOf(server.statuses.first).last,
-          {'date': dayBefore(0), 'total_ml': 180, 'drink_count': 1});
+      expect(totalsOf(server.statuses.first), [
+        {'date': dayBefore(0), 'total_ml': 180, 'drink_count': 1}
+      ]);
     });
 
     appTest('連結之前的紀錄(不上傳、統計頁也不算)不算進總量', (t) async {
@@ -733,7 +742,7 @@ void main() {
       expect(sync.lastError, isNull);
     });
 
-    appTest('某一天超過合約的上限(100000 mL):那一天不送,其他天照送,不會整批被拒收', (t) async {
+    appTest('今天超過合約的上限(100000 mL):今天不送,不會整批被拒收', (t) async {
       await repo.addEvent(
           kind: IntakeKind.drink,
           ml: 100001,
@@ -741,9 +750,7 @@ void main() {
           cupId: 'CC:DD',
           source: IntakeSource.appAuto);
       await startSync(t);
-      final totals = totalsOf(server.statuses.first);
-      expect([for (final d in totals) d['date']],
-          [for (var i = 6; i >= 1; i--) dayBefore(i)]);
+      expect(totalsOf(server.statuses.first), isEmpty);
       expect(sync.dayTotalsRejected, isFalse);
     });
 

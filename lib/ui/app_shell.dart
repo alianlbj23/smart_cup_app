@@ -137,7 +137,7 @@ class _AppShellState extends State<AppShell> {
             builder: (context, _) =>
                 CupPage(manager: widget.manager, now: DateTime.now()),
           ),
-      () => StatsPage(repo: widget.repo),
+      () => StatsPage(repo: widget.repo, history: widget.care),
       () => SettingsPage(
             repo: widget.repo,
             care: widget.care,

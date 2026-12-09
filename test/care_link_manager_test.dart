@@ -516,6 +516,46 @@ void main() {
     });
   });
 
+  group('過往紀錄向照護系統查(今天以裝置為準,過往以照護系統為準)', () {
+    appTest('已連結:帶著 token 查某一天', (t) async {
+        await link(t);
+        expect(care.linked, isTrue);
+        final day = (await wait(care.day(DateTime(2026, 11, 20)))).value!;
+        final r = server.requestsTo('/cup/stats/').single;
+        expect(r.headers['Authorization'], 'Bearer ${FakeCareServer.token}');
+        expect(r.url.queryParameters, {'range': 'day', 'date': '2026-11-20'});
+        expect(day.date, DateTime(2026, 11, 20));
+        expect(day.totalMl, isNull);
+    });
+
+    appTest('查一週', (t) async {
+        await link(t);
+        server.onStats = (r) => FakeCareServer.ok({
+              'range': 'week', 'start': '2026-11-16', 'end': '2026-11-22',
+              'days': [{'date': '2026-11-16', 'status': 'ok', 'total_ml': 800, 'goal_ml': 1500, 'rate': 0.53}],
+              'summary': <String, Object?>{},
+            });
+        final week = (await wait(care.period('week', DateTime(2026, 11, 16)))).value!;
+        expect(server.requestsTo('/cup/stats/').single.url.queryParameters['range'], 'week');
+        expect(week.days.single.totalMl, 800);
+    });
+
+    appTest('沒連結:不會送出請求', (t) async {
+        expect(care.linked, isFalse);
+        expect((await wait(care.day(DateTime(2026, 11, 20)))).error, isA<StateError>());
+        expect(server.requestsTo('/cup/stats/'), isEmpty);
+    });
+
+    appTest('401 TOKEN_EXPIRED:回到尚未連結並說明,錯誤照樣丟給畫面', (t) async {
+        await link(t);
+        server.tokenRevoked = true;
+        final r = await wait(care.day(DateTime(2026, 11, 20)));
+        expect(r.error, isA<CareApiException>());
+        expect(care.isLinked, isFalse);
+        expect(care.notice, contains('失效'));
+    });
+  });
+
   group('已連結', () {
     appTest('解除連結:只清本機的 token,不通知伺服器;目標回到單機行為', (t) async {
         await link(t);

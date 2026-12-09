@@ -97,8 +97,9 @@ class CareSync extends ChangeNotifier {
   DateTime? _lastSyncedAt;
   String? _lastError;
 
-  /// 每日總量一次送幾天(今天＋前 6 天,和合約一致)。
-  static const dayTotalDays = 7;
+  /// 每日總量一次送幾天:只送今天。今天以裝置為準,過往的日子以照護系統為準
+  /// (使用者 2026-12-09;合約 §2.2),送過往的日子會蓋掉照護系統那邊加入的資料。
+  static const dayTotalDays = 1;
 
   /// 合約的上限:超過的那一天 Server 會連同整個請求一起拒收,所以 App 先不送那一天。
   static const maxDayTotalMl = 100000;

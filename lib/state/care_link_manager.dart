@@ -8,6 +8,7 @@ import '../services/care_api.dart';
 import '../services/care_link_store.dart';
 import '../services/device_store.dart' show RememberedDevice;
 import 'cup_connection_manager.dart';
+import 'server_history.dart';
 
 /// 連結流程在 App 這一端就能判斷的問題(還沒配對水杯、水杯識別碼不能用…)。
 /// [message] 可以直接顯示。
@@ -105,7 +106,7 @@ class CarePairing {
 /// 3. 核准後把 token、住民、目標存到 [CareLinkStore],每日目標改以 Server 為準。
 ///
 /// token 只存在 [CareLinkStore] 與記憶體,不會出現在 log 或例外訊息。
-class CareLinkManager extends ChangeNotifier {
+class CareLinkManager extends ChangeNotifier implements ServerHistory {
   CareLinkManager({
     required this._api,
     required this._store,
@@ -436,6 +437,33 @@ class CareLinkManager extends ChangeNotifier {
   /// 解除連結:只清掉這台裝置上的 token(伺服器沒有給 App 用的解除端點,網頁端也要
   /// 請照護人員解除綁定)。本機紀錄保留,每日目標回到單機行為。
   Future<void> unlink() => _clearLink(notice: null);
+
+  // ---------------------------------------------------------- 過往紀錄
+  // 今天以裝置為準,過往的日子以照護系統為準(使用者 2026-12-09;合約 §2.2)。
+
+  @override
+  bool get linked => isLinked;
+
+  @override
+  Future<CareDayHistory> day(DateTime day) =>
+      _history((base, token) => _api.dayHistory(base, token, day));
+
+  @override
+  Future<CarePeriodHistory> period(String range, DateTime anchor) =>
+      _history((base, token) => _api.periodHistory(base, token, range, anchor));
+
+  /// 用目前的連結查詢;沒連結時丟 [StateError](不送請求)。401 TOKEN_EXPIRED 時
+  /// 照一般規則回到尚未連結,錯誤照樣往上丟給畫面顯示。
+  Future<T> _history<T>(Future<T> Function(Uri base, String token) query) async {
+    final link = _link;
+    if (link == null) throw StateError('尚未連結照護系統');
+    try {
+      return await query(Uri.parse(link.serverUrl), link.token);
+    } on CareApiException catch (e) {
+      if (e.isTokenExpired) await handleTokenExpired(e.message, token: link.token);
+      rethrow;
+    }
+  }
 
   /// 伺服器回 401 TOKEN_EXPIRED(token 無效或綁定已在網頁端解除):清掉 token,
   /// 回到「尚未連結」,並留下說明讓畫面顯示。本機紀錄保留。
