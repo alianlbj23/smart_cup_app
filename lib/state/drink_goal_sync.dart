@@ -33,6 +33,9 @@ class DrinkGoalSync {
   /// 這次連線已經試過的 payload(寫成功或被水杯拒絕),同樣的值不再寫。
   List<int>? _tried;
 
+  /// 已經記過 log 的超出範圍容量(同一個值只記一次)。
+  int? _loggedBadCapacity;
+
   /// 這次連線的水杯沒有 …06。
   bool _unsupported = false;
 
@@ -101,7 +104,16 @@ class DrinkGoalSync {
       capacityMl: cup.capacityMl,
       canClear: _canClear,
     );
-    if (payload == null) return;
+    if (payload == null) {
+      final cap = cup.capacityMl;
+      if ((cap < CupProtocol.cupCapacityMinMl ||
+              cap > CupProtocol.cupCapacityMaxMl) &&
+          cap != _loggedBadCapacity) {
+        _loggedBadCapacity = cap;
+        debugPrint('[DrinkGoal] 杯子容量 $cap mL 超出水杯接受的範圍,不寫喝水目標');
+      }
+      return;
+    }
     if (_tried != null && listEquals(_tried, payload)) return;
     _tried = payload;
     try {

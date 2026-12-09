@@ -319,7 +319,7 @@ void main() {
       expect(enc(10000, 3000), [0x10, 0x27, 0xB8, 0x0B]);
     });
 
-    test('超出韌體範圍:不寫(null),不會截斷成別的數字', () {
+    test('超出韌體範圍、舊韌體(不支援清除):不寫(null),不會截斷成別的數字', () {
       expect(enc(99, 276), isNull);
       expect(enc(10001, 276), isNull);
       expect(enc(1500, 49), isNull);
@@ -339,8 +339,15 @@ void main() {
       expect(enc(null, 3001, canClear: true), isNull);
     });
 
-    test('目標 0 不是「清除」的寫法:不寫', () {
-      expect(enc(0, 276, canClear: true), isNull);
+    test('目標超出範圍、韌體 ≥ 0.9.2:當成沒有目標,寫清除(韌體 0.9.3 建議)', () {
+      for (final goal in [0, 99, 10001]) {
+        expect(enc(goal, 276, canClear: true), [0x00, 0x00, 0x14, 0x01],
+            reason: 'goal $goal');
+      }
+    });
+
+    test('目標超出範圍、容量也超出範圍:連清除都不寫', () {
+      expect(enc(99, 49, canClear: true), isNull);
     });
   });
 

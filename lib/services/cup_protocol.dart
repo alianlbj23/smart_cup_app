@@ -86,9 +86,9 @@ class CupProtocol {
 
   /// 喝水目標 …06:Byte 0-1 每日目標 mL、Byte 2-3 杯子容量 mL(uint16 LE)。
   ///
-  /// [dailyGoalMl] 為 null(照護系統尚未設定目標)時:[canClear](韌體 ≥ 0.9.2)
-  /// 寫目標 0 = 清除水杯的舊目標;否則不寫。超出範圍一律回 null(不寫),
-  /// 不截斷成別的數字。
+  /// [dailyGoalMl] 為 null(照護系統尚未設定目標)或超出範圍時當成沒有目標:
+  /// [canClear](韌體 ≥ 0.9.2)寫目標 0 = 清除水杯的舊目標,否則不寫(回 null)。
+  /// 不截斷成別的數字。容量超出範圍時連清除都寫不進去,回 null。
   static List<int>? encodeDrinkGoal({
     required int? dailyGoalMl,
     required int capacityMl,
@@ -97,15 +97,11 @@ class CupProtocol {
     if (capacityMl < cupCapacityMinMl || capacityMl > cupCapacityMaxMl) {
       return null;
     }
-    final int goal;
-    if (dailyGoalMl == null) {
-      if (!canClear) return null;
-      goal = 0;
-    } else if (dailyGoalMl < drinkGoalMinMl || dailyGoalMl > drinkGoalMaxMl) {
-      return null;
-    } else {
-      goal = dailyGoalMl;
-    }
+    final hasGoal = dailyGoalMl != null &&
+        dailyGoalMl >= drinkGoalMinMl &&
+        dailyGoalMl <= drinkGoalMaxMl;
+    if (!hasGoal && !canClear) return null;
+    final goal = hasGoal ? dailyGoalMl : 0;
     return [goal & 0xFF, goal >> 8, capacityMl & 0xFF, capacityMl >> 8];
   }
 
