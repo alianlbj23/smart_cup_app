@@ -57,13 +57,18 @@ void main() {
     IntakeRepository Function(AppDatabase db)? makeRepo,
     // 大部分測試模擬的是 350 mL 的水杯;null = 第一次連上、沒設定過容量的水杯。
     int? capacityMl = 350,
+    int? fullCupMl,
+    bool Function()? isWrongCup,
   }) async {
     SharedPreferences.setMockInitialValues({});
     now = DateTime(2026, 11, 23, 9);
     ble = FakeBleService()
       ..devicesInRange = [_cup]
       ..deviceStatus = DeviceStatus(
-          batteryPercent: 80, firmwareVersion: firmware, bleAddress: bleAddress);
+          batteryPercent: 80,
+          firmwareVersion: firmware,
+          bleAddress: bleAddress,
+          fullCupMl: fullCupMl);
     manager = CupConnectionManager(ble: ble, store: DeviceStore());
     db = AppDatabase(NativeDatabase.memory());
     repo = makeRepo?.call(db) ?? IntakeRepository(db, clock: () => now);
@@ -72,7 +77,8 @@ void main() {
       await repo.ensureCup(_cup.deviceId, _cup.deviceName);
       await repo.setCupCapacity(_cup.deviceId, capacityMl);
     }
-    recorder = IntakeRecorder(manager: manager, repo: repo, clock: () => now);
+    recorder = IntakeRecorder(
+        manager: manager, repo: repo, clock: () => now, isWrongCup: isWrongCup);
     recorder.start();
   }
 
@@ -432,6 +438,14 @@ void main() {
       expect(await events(), isEmpty);
     });
 
+    test('錯杯(已連結住民,連著的是別的水杯):App 也不自己偵測', () async {
+      await boot(
+          firmware: const FirmwareVersion(0, 2, 0), isWrongCup: () => true);
+      await connect();
+      await drinkSequence();
+      expect(await events(), isEmpty);
+    });
+
     test('韌體 < 0.3.0:維持原行為,由 App 偵測', () async {
       await boot(firmware: const FirmwareVersion(0, 2, 0));
       await connect();
@@ -494,6 +508,164 @@ void main() {
       await boot();
       await connect();
       expect((await repo.cup('AA:BB'))?.bleAddress, isNull);
+    });
+  });
+
+  group('錯杯保護', () {
+    test('連著的不是已連結住民的水杯:事件不寫入、不回 ACK(留在水杯的 flash)', () async {
+      var wrong = true;
+      await boot(isWrongCup: () => wrong);
+      await connect();
+      final notices = <IntakeNotice?>[];
+      recorder.notices.addListener(() => notices.add(recorder.notices.value));
+
+      await push(event());
+      await push(event(seq: 13, kind: FirmwareEventKind.unknown));
+      expect(await events(), isEmpty);
+      expect(ble.drinkAcks, isEmpty, reason: '保留的種類也不回,全部留在水杯');
+      expect(notices, isEmpty);
+
+      // 判斷改變(例如解除連結)之後,韌體重送的事件照常寫入並回 ACK。
+      wrong = false;
+      await push(event());
+      expect((await events()).single.fwSeq, 12);
+      expect(ble.drinkAcks, [12]);
+    });
+
+    test('沒有錯杯判斷(未連結、或位址不知道):照舊寫入', () async {
+      await boot(isWrongCup: () => false);
+      await connect();
+      await push(event());
+      expect(await events(), hasLength(1));
+      expect(ble.drinkAcks, [12]);
+    });
+  });
+
+  group('「已記錄」通知', () {
+    List<IntakeNotice> listen() {
+      final got = <IntakeNotice>[];
+      recorder.notices.addListener(() {
+        final n = recorder.notices.value;
+        if (n != null) got.add(n);
+      });
+      return got;
+    }
+
+    test('即時的事件存好後發一則:種類、mL、事件時間;重複的不發', () async {
+      await boot();
+      await connect();
+      final got = listen();
+      // 剛剛(收到前 40 秒)開始的喝水。
+      final startedAt = now.subtract(const Duration(seconds: 40));
+      final ts = startedAt.millisecondsSinceEpoch ~/ 1000;
+      await push(event(timestamp: ts));
+
+      final n = got.single;
+      expect((n.kind, n.ml, n.isReplay, n.replayed), (IntakeKind.drink, 23, false, 0));
+      expect(n.eventAt, DateTime.fromMillisecondsSinceEpoch(ts * 1000));
+      expect(n.postedAt, now);
+      expect(recorder.notices.value, same(n));
+
+      await push(event(timestamp: ts)); // 韌體重送
+      expect(got, hasLength(1));
+      expect(ble.drinkAcks, [12, 12]);
+    });
+
+    test('加水一樣發;mL 是存進去的值', () async {
+      await boot();
+      await connect();
+      final got = listen();
+      final ts = now.millisecondsSinceEpoch ~/ 1000 - 30;
+      await push(event(a: 20, b: 180, kind: FirmwareEventKind.refill, timestamp: ts));
+      expect((got.single.kind, got.single.ml), (IntakeKind.refill, 280));
+    });
+
+    test('補傳(事件開始超過 2 分鐘前、或時間不明):合併成「已補上 N 筆」', () async {
+      await boot();
+      await connect();
+      final got = listen();
+      // eventAt 是收到前 30 分鐘。
+      await push(event(seq: 1));
+      await push(event(seq: 2, a: 111, b: 100));
+      await push(event(seq: 3, timeUnknown: true));
+      expect([for (final n in got) n.replayed], [1, 2, 3]);
+      expect(got.last.eventAt, isNull, reason: '時間不明不顯示時間');
+
+      // 合併視窗過了:重新從 1 算。
+      now = now.add(IntakeRecorder.replayMergeWindow);
+      await push(event(seq: 4, a: 100, b: 90));
+      expect(got.last.replayed, 1);
+    });
+
+    test('寫入資料庫失敗:不發通知(也不回 ACK)', () async {
+      await boot(makeRepo: (db) => _FailingRepo(db, clock: () => now));
+      await connect();
+      final got = listen();
+      await push(event(timestamp: now.millisecondsSinceEpoch ~/ 1000));
+      expect(got, isEmpty);
+      expect(ble.drinkAcks, isEmpty);
+    });
+  });
+
+  group('容量由水杯決定(Device Status 滿杯容量)', () {
+    test('> 0:這個杯子的容量自動改成它,記下來源;韌體事件用新容量換算', () async {
+      await boot(firmware: const FirmwareVersion(0, 9, 10), fullCupMl: 280);
+      await connect();
+      final cup = (await repo.cup('AA:BB'))!;
+      expect((cup.capacityMl, cup.cupFullMl), (280, 280));
+      expect(recorder.capacityMl, 280);
+
+      await push(event(a: 200, b: 100));
+      expect((await events()).single.ml, 140);
+      expect((await events()).single.capacityMl, 280);
+    });
+
+    test('水杯重新校正(Notify 帶新的值)→ 跟著更新', () async {
+      await boot(firmware: const FirmwareVersion(0, 9, 10), fullCupMl: 280);
+      await connect();
+      ble.pushStatus(const DeviceStatus(
+          batteryPercent: 80,
+          firmwareVersion: FirmwareVersion(0, 9, 10),
+          fullCupMl: 300));
+      await settle();
+      final cup = (await repo.cup('AA:BB'))!;
+      expect((cup.capacityMl, cup.cupFullMl), (300, 300));
+    });
+
+    test('0(沒有用秤校正過):容量維持原值;之前由水杯決定的解除鎖定', () async {
+      await boot(firmware: const FirmwareVersion(0, 9, 10), fullCupMl: 280);
+      await connect();
+      ble.pushStatus(const DeviceStatus(
+          batteryPercent: 80,
+          firmwareVersion: FirmwareVersion(0, 9, 10),
+          fullCupMl: 0));
+      await settle();
+      final cup = (await repo.cup('AA:BB'))!;
+      expect((cup.capacityMl, cup.cupFullMl), (280, null));
+    });
+
+    test('舊韌體沒有這個欄位:容量照設定的值,不動', () async {
+      await boot();
+      await connect();
+      final cup = (await repo.cup('AA:BB'))!;
+      expect((cup.capacityMl, cup.cupFullMl), (350, null));
+    });
+
+    test('值不合理(超出 50..3000 mL):不採用', () async {
+      await boot(firmware: const FirmwareVersion(0, 9, 10), fullCupMl: 40000);
+      await connect();
+      final cup = (await repo.cup('AA:BB'))!;
+      expect((cup.capacityMl, cup.cupFullMl), (350, null));
+    });
+
+    test('第一次連上的水杯:建好之後就套用', () async {
+      await boot(
+          firmware: const FirmwareVersion(0, 9, 10),
+          fullCupMl: 320,
+          capacityMl: null);
+      await connect();
+      final cup = (await repo.cup('AA:BB'))!;
+      expect((cup.capacityMl, cup.cupFullMl), (320, 320));
     });
   });
 }

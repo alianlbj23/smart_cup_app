@@ -328,8 +328,11 @@ class _CareLinkPanelState extends State<CareLinkPanel> {
       if (_care.otherCupConnected) ...[
         const SizedBox(height: 6),
         Text(
-          '目前連線的不是已連結的水杯(${link.cupName}),它的紀錄不會上傳。'
-          '要換水杯請先解除連結,再重新連結。',
+          _care.wrongCupConnected
+              ? '目前連線的不是已連結的水杯(${link.cupName}),它的喝水紀錄不會寫入,'
+                  '也不會上傳。要換水杯請先解除連結,再重新連結。'
+              : '目前連線的不是已連結的水杯(${link.cupName}),它的紀錄不會上傳。'
+                  '要換水杯請先解除連結,再重新連結。',
           style: const TextStyle(fontSize: 12, color: AppColors.orange),
         ),
       ],

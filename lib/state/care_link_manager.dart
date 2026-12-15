@@ -35,6 +35,36 @@ String carePlatformName() {
   };
 }
 
+/// BLE 位址的格式(`58:E6:C5:12:E0:CE`):Device Status 回報的、Android/Linux/Windows
+/// 平台給的 remoteId 都是這個樣子。iOS/macOS 的 remoteId 是 UUID,不能拿來比。
+final _bleAddressPattern = RegExp(r'^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$');
+
+/// 連著的水杯「確定」不是已連結住民的水杯(錯杯保護)。
+///
+/// 只有兩邊的硬體識別碼都知道、而且確定不同時才回 true:
+/// - [linkedHardwareId]:連結時送出的 `cup_hardware_id`。必須是 BLE 位址的格式;
+///   舊韌體在 iOS/macOS 連結時存的是系統給的 UUID,和位址比不出結果,當成不知道。
+/// - [connectedHardwareId]:連著的水杯在 Device Status 回報的 BLE 位址(韌體 0.4.0 起);
+///   舊韌體、或還沒讀到 Device Status 時為 null = 不知道。
+/// - [connectedLocalId] 等於 [linkedLocalId](同一台手機看到的同一個裝置)時一定是
+///   同一個水杯,不算錯杯。
+///
+/// 任何一邊不知道都回 false:照舊記錄,不因為誤判而漏記。
+bool isWrongCup({
+  required String linkedHardwareId,
+  required String linkedLocalId,
+  required String? connectedHardwareId,
+  required String? connectedLocalId,
+}) {
+  if (connectedHardwareId == null || connectedLocalId == null) return false;
+  if (connectedLocalId == linkedLocalId) return false;
+  if (!_bleAddressPattern.hasMatch(linkedHardwareId) ||
+      !_bleAddressPattern.hasMatch(connectedHardwareId)) {
+    return false;
+  }
+  return linkedHardwareId.toUpperCase() != connectedHardwareId.toUpperCase();
+}
+
 /// 等待核准的狀態。
 enum CarePairingStatus {
   /// 等待照護人員在網頁按下確定,輪詢中。
@@ -181,14 +211,46 @@ class CareLinkManager extends ChangeNotifier implements ServerHistory {
     return link != null && active != null && active != link.cupLocalId;
   }
 
+  /// 已連結,而連線中的水杯確定是另一個(兩邊的 BLE 位址都知道而且不同,見
+  /// [isWrongCup]):這個水杯的喝水事件不寫入、不回 ACK(留在它的 flash),
+  /// App 也不自己偵測。任何一邊的位址不知道時為 false(照舊記錄)。
+  bool get wrongCupConnected {
+    final link = _link;
+    final active = _activeCupId;
+    if (link == null || active == null) return false;
+    return isWrongCup(
+      linkedHardwareId: link.cupHardwareId,
+      linkedLocalId: link.cupLocalId,
+      connectedHardwareId: _cups.deviceStatus?.bleAddress,
+      connectedLocalId: active,
+    );
+  }
+
+  /// 已連結的住民在畫面上的稱呼(`101-1 王○明`);尚未連結時為 null。
+  String? get linkedResidentDisplay => _link?.resident.display;
+
+  /// 配對清單裡的 [deviceId] 是不是已連結的水杯:平台給的 id 和連結時的一樣,
+  /// 或(Android 等平台 id 就是 BLE 位址時)和連結時的 `cup_hardware_id` 一樣。
+  /// 尚未連結時為 false。
+  bool isLinkedCup(String deviceId) {
+    final link = _link;
+    if (link == null) return false;
+    return deviceId == link.cupLocalId ||
+        deviceId.toUpperCase() == link.cupHardwareId.toUpperCase();
+  }
+
   String? get _activeCupId =>
       _cups.state == CupConnectionState.ready ? _cups.activeDeviceId : null;
 
-  /// 水杯那邊每收到一筆封包都會通知;這裡只在「配對的水杯」或「連線中的水杯」
-  /// 換了的時候才通知畫面。
-  (String?, String?) _cupsSignature = (null, null);
+  /// 水杯那邊每收到一筆封包都會通知;這裡只在「配對的水杯」、「連線中的水杯」或
+  /// 連線中水杯回報的 BLE 位址(錯杯判斷用)換了的時候才通知畫面。
+  (String?, String?, String?) _cupsSignature = (null, null, null);
 
-  (String?, String?) _currentCupsSignature() => (pairedCup?.id, _activeCupId);
+  (String?, String?, String?) _currentCupsSignature() => (
+        pairedCup?.id,
+        _activeCupId,
+        _activeCupId == null ? null : _cups.deviceStatus?.bleAddress,
+      );
 
   void _onCupsChanged() {
     final signature = _currentCupsSignature();

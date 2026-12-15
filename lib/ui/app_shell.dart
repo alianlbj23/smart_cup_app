@@ -8,6 +8,7 @@ import '../state/care_link_manager.dart';
 import '../state/care_sync.dart';
 import '../state/cup_connection_manager.dart';
 import '../state/disconnect_log.dart';
+import '../state/intake_recorder.dart';
 import '../state/update_manager.dart';
 import 'cup_page.dart';
 import 'settings_page.dart';
@@ -23,9 +24,13 @@ class AppShell extends StatefulWidget {
     this.careSync,
     this.disconnectLog,
     this.updates,
+    this.recorder,
   });
 
   final CupConnectionManager manager;
+
+  /// 自動記錄;有傳入時水杯頁的狀態列會顯示「✓ 已記錄」,並用這個水杯的容量估算 mL。
+  final IntakeRecorder? recorder;
 
   /// 水杯的斷線紀錄(設定頁「連線紀錄」)。
   final DisconnectLog? disconnectLog;
@@ -44,6 +49,7 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  static const _statsTab = 1;
   static const _settingsTab = 2;
 
   late final Timer _refreshTimer;
@@ -76,6 +82,11 @@ class _AppShellState extends State<AppShell> {
   void _openSettings() => setState(() {
         _tab = _settingsTab;
         _visited.add(_settingsTab);
+      });
+
+  void _openStats() => setState(() {
+        _tab = _statsTab;
+        _visited.add(_statsTab);
       });
 
   /// 查到還沒問過的新版時,跳出視窗讓使用者決定要不要更新。
@@ -133,9 +144,20 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final pages = <Widget Function()>[
       () => ListenableBuilder(
-            listenable: widget.manager,
-            builder: (context, _) =>
-                CupPage(manager: widget.manager, now: DateTime.now()),
+            listenable: Listenable.merge([
+              widget.manager,
+              ?widget.recorder?.notices,
+              ?widget.care,
+            ]),
+            builder: (context, _) => CupPage(
+              manager: widget.manager,
+              now: DateTime.now(),
+              care: widget.care,
+              notice: widget.recorder?.notices.value,
+              capacityMl: widget.recorder?.capacityMl ??
+                  IntakeRepository.defaultCupCapacityMl,
+              onOpenStats: _openStats,
+            ),
           ),
       () => StatsPage(repo: widget.repo, history: widget.care),
       () => SettingsPage(

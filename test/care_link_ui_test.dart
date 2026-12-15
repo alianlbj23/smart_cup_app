@@ -444,6 +444,16 @@ void main() {
       }
       expect(cups.activeDeviceId, 'CC:DD');
       expect(find.textContaining('紀錄不會上傳'), findsOneWidget);
+      expect(find.textContaining('喝水紀錄不會寫入'), findsNothing,
+          reason: '位址不知道:只是不上傳,照舊記錄');
+
+      // 水杯回報的位址和已連結的不同 → 確定是別的水杯:連記錄都不記。
+      ble.pushStatus(const DeviceStatus(
+          batteryPercent: 80, bleAddress: '58:E6:C5:12:00:01'));
+      await t.pump();
+      await t.pump();
+      expect(care.wrongCupConnected, isTrue);
+      expect(find.textContaining('喝水紀錄不會寫入'), findsOneWidget);
     }, prefs: _linkedPrefs());
 
     uiTest('解除連結:先說明網頁端也要解除,確認後只清本機的 token', (t) async {

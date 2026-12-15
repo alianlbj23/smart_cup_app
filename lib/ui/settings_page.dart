@@ -218,34 +218,49 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Text('連上水杯後會出現在這裡', style: mutedSmall),
             )
           else
-            for (final c in cups)
-              ListTile(
-                key: ValueKey('cup-${c.id}'),
-                contentPadding: const EdgeInsets.only(right: 8),
-                leading: const Icon(
-                  Icons.local_drink_outlined,
-                  color: AppColors.teal,
-                ),
-                title: Text(
-                  c.name.isEmpty ? '未命名水杯' : c.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${c.capacityMl} mL',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(width: 8),
-                    const Icon(Icons.edit_outlined, size: 20),
-                  ],
-                ),
-                onTap: () => _editCapacity(c),
-              ),
+            for (final c in cups) _cupTile(c),
         ],
       ),
+    );
+  }
+
+  /// 一個水杯的容量。水杯用秤校正過(Device Status 回報滿杯容量)時容量由水杯決定,
+  /// 這裡不能改(改了下次連上又會被蓋回去)。
+  Widget _cupTile(CupRow c) {
+    final fromCup = (c.cupFullMl ?? 0) > 0;
+    return ListTile(
+      key: ValueKey('cup-${c.id}'),
+      contentPadding: const EdgeInsets.only(right: 8),
+      leading: const Icon(
+        Icons.local_drink_outlined,
+        color: AppColors.teal,
+      ),
+      title: Text(
+        c.name.isEmpty ? '未命名水杯' : c.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: fromCup
+          ? Text(
+              '由水杯的校正值決定(${c.cupFullMl} mL)。'
+              '要改請重新校正水杯,連上後會自動更新。',
+              style: mutedSmall,
+            )
+          : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${c.capacityMl} mL',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(width: 8),
+          fromCup
+              ? const Icon(Icons.lock_outline, size: 20, color: AppColors.muted)
+              : const Icon(Icons.edit_outlined, size: 20),
+        ],
+      ),
+      onTap: fromCup ? null : () => _editCapacity(c),
     );
   }
 

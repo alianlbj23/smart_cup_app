@@ -132,6 +132,46 @@ void main() {
     expect(find.byKey(const ValueKey('ml-reset')), findsNothing);
   });
 
+  testWidgets('水杯用秤校正過(回報滿杯容量):顯示由水杯決定,不能改', (tester) async {
+    await tester.runAsync(() async {
+      await repo.ensureCup('AA:BB', 'SmartCup-1');
+      await repo.setCupCapacityFromCup('AA:BB', 280);
+      await repo.ensureCup('CC:DD', 'SmartCup-2');
+    });
+    await pumpPage(tester);
+    expect(find.text('280 mL'), findsOneWidget);
+    expect(find.textContaining('由水杯的校正值決定(280 mL)'), findsOneWidget);
+    expect(
+      find.descendant(
+          of: find.byKey(const ValueKey('cup-AA:BB')),
+          matching: find.byIcon(Icons.lock_outline)),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('cup-AA:BB')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ml-input')), findsNothing, reason: '不能改');
+
+    // 另一個沒校正過的水杯照常可以改。
+    await tester.tap(find.byKey(const ValueKey('cup-CC:DD')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ml-input')), findsOneWidget);
+  });
+
+  testWidgets('水杯回報沒校正過(0)之後:容量維持,恢復可以修改', (tester) async {
+    await tester.runAsync(() async {
+      await repo.ensureCup('AA:BB', 'SmartCup-1');
+      await repo.setCupCapacityFromCup('AA:BB', 280);
+      await repo.setCupCapacityFromCup('AA:BB', null);
+    });
+    await pumpPage(tester);
+    expect(find.text('280 mL'), findsOneWidget);
+    expect(find.textContaining('由水杯的校正值決定'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('cup-AA:BB')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ml-input')), findsOneWidget);
+  });
+
   testWidgets('每日目標的對話框沒有「還原預設值」', (tester) async {
     await pumpPage(tester);
     await tester.tap(find.byKey(const ValueKey('goal-tile')));

@@ -1,8 +1,10 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stut_food_intake_project/data/intake_repository.dart';
 import 'package:stut_food_intake_project/services/backup_service.dart';
+import 'package:stut_food_intake_project/services/care_api.dart'
+    show careEventPayload;
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -275,6 +277,86 @@ void main() {
       await repo.ensureCup('AA', 'SmartCup');
       await repo.setCupBleAddress('AA', '58:E6:C5:12:E0:CE');
       expect((await repo.cup('AA'))!.bleAddress, '58:E6:C5:12:E0:CE');
+    });
+  });
+
+  group('加水提示(只存在本機)', () {
+    Future<IntakeEvent> refill() async {
+      await repo.ensureCup('AA', 'SmartCup');
+      return (await repo.addFirmwareEvent(
+        cupId: 'AA',
+        dedupKey: '3:1:40:180',
+        kind: IntakeKind.refill,
+        ml: 196,
+        startedAt: now,
+        timeEstimated: false,
+        capacityMl: 280,
+        levelBeforePct: 20,
+        levelAfterPct: 90,
+        sawDrinking: true,
+        tooLong: false,
+        seq: 3,
+      ))
+          .event;
+    }
+
+    test('處理過不算修改:updatedAtMs、同步狀態、上傳內容都不變', () async {
+      final e = await refill();
+      expect(e.showsRefillDrinkHint, isTrue);
+      final payload = careEventPayload(e);
+      await repo.markSynced([(id: e.id, updatedAtMs: e.updatedAtMs)]);
+      now = now.add(const Duration(minutes: 5));
+
+      var notified = 0;
+      repo.addListener(() => notified++);
+      await repo.resolveRefillHint(e.id, RefillDrinkHint.dismissed);
+
+      final after = (await repo.event(e.id))!;
+      expect(after.refillHint, RefillDrinkHint.dismissed);
+      expect(after.showsRefillDrinkHint, isFalse);
+      expect(after.updatedAtMs, e.updatedAtMs);
+      expect(after.syncedAtMs, isNotNull);
+      expect(await pending(), isEmpty, reason: '不會重新上傳');
+      expect(careEventPayload(after), payload,
+          reason: '上傳的內容沒有這個欄位,照護系統看不到');
+      expect(payload.keys, isNot(contains('refill_hint')));
+      expect(notified, 1);
+    });
+
+    test('只有「韌體的加水 + 有喝的動作 + 正常 + 還沒處理」才提示', () async {
+      final e = await refill();
+      expect(e.showsRefillDrinkHint, isTrue);
+      expect(e.copyWith(sawDrinking: const Value(false)).showsRefillDrinkHint,
+          isFalse);
+      expect(e.copyWith(kind: IntakeKind.drink).showsRefillDrinkHint, isFalse);
+      expect(
+          e.copyWith(status: IntakeStatus.deleted).showsRefillDrinkHint, isFalse);
+      expect(
+          e
+              .copyWith(refillHint: const Value(RefillDrinkHint.recorded))
+              .showsRefillDrinkHint,
+          isFalse);
+    });
+
+    test('備份檔帶著處理結果;舊版的備份檔(沒有這個欄位)也能匯入', () async {
+      final e = await refill();
+      await repo.resolveRefillHint(e.id, RefillDrinkHint.recorded);
+      final json = (await repo.event(e.id))!.toJson();
+      expect(json['refillHint'], 'recorded');
+      final old = Map.of(json)..remove('refillHint');
+      expect(IntakeEvent.fromJson(old).refillHint, isNull);
+    });
+  });
+
+  group('水杯回報的滿杯容量', () {
+    test('設定容量並記下來源;null 解除鎖定、容量維持', () async {
+      await repo.ensureCup('AA', 'SmartCup');
+      await repo.setCupCapacityFromCup('AA', 300);
+      expect(((await repo.cup('AA'))!.capacityMl, (await repo.cup('AA'))!.cupFullMl),
+          (300, 300));
+      await repo.setCupCapacityFromCup('AA', null);
+      expect(((await repo.cup('AA'))!.capacityMl, (await repo.cup('AA'))!.cupFullMl),
+          (300, null));
     });
   });
 }

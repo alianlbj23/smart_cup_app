@@ -14,6 +14,7 @@ import 'package:stut_food_intake_project/services/device_store.dart';
 import 'package:stut_food_intake_project/state/care_link_manager.dart';
 import 'package:stut_food_intake_project/state/care_sync.dart';
 import 'package:stut_food_intake_project/state/cup_connection_manager.dart';
+import 'package:stut_food_intake_project/state/intake_recorder.dart';
 
 import 'fakes/fake_ble_service.dart';
 import 'fakes/fake_care_server.dart';
@@ -670,8 +671,47 @@ void main() {
           {'date': dayBefore(0), 'total_ml': 120, 'drink_count': 1});
     });
 
-    appTest('總量變了但沒有紀錄要上傳(別的水杯的紀錄):補送一次狀態回報,之後不重複送',
+    appTest('連著別的水杯(位址確定不同):它的喝水不寫入、不算進總量,也不多送狀態回報',
         (t) async {
+      ble.deviceStatus = const DeviceStatus(
+          batteryPercent: 76,
+          firmwareVersion: FirmwareVersion(0, 9, 10),
+          bleAddress: '58:E6:C5:12:00:01');
+      await connectCup(t, _otherCup);
+      expect(care.wrongCupConnected, isTrue);
+      final recorder = IntakeRecorder(
+        manager: cups,
+        repo: repo,
+        clock: now,
+        isWrongCup: () => care.wrongCupConnected,
+      )..start();
+      addTearDown(recorder.dispose);
+      await startSync(t);
+      final before = server.statuses.length;
+
+      ble.pushPacket(DrinkEventPacket(
+        beforeHalfPercent: 120,
+        afterHalfPercent: 100,
+        kind: FirmwareEventKind.drink,
+        sawDrinking: true,
+        tooLong: false,
+        timeUnknown: false,
+        seq: 5,
+        timestamp: now().millisecondsSinceEpoch ~/ 1000,
+      ));
+      await t.pump();
+      await t.runAsync(recorder.flush);
+      await afterDebounce(t);
+
+      expect(await repo.allEvents(), isEmpty);
+      expect(ble.drinkAcks, isEmpty, reason: '留在那個水杯的 flash');
+      expect(uploads(), 0);
+      expect(server.statuses, hasLength(before));
+      expect(totalsOf(server.statuses.last).last['total_ml'], 0);
+    }, cupConnected: false);
+
+    appTest('別的水杯的位址不知道(舊韌體)時照舊記錄:統計會算但不上傳 → 補送一次狀態回報,'
+        '之後不重複送', (t) async {
       await startSync(t);
       final before = server.statuses.length;
       await add(cupId: 'CC:DD', ml: 80); // 統計會算,但不會上傳

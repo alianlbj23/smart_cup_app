@@ -71,6 +71,17 @@ class $CupsTable extends Cups with TableInfo<$CupsTable, CupRow> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _cupFullMlMeta = const VerificationMeta(
+    'cupFullMl',
+  );
+  @override
+  late final GeneratedColumn<int> cupFullMl = GeneratedColumn<int>(
+    'cup_full_ml',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -79,6 +90,7 @@ class $CupsTable extends Cups with TableInfo<$CupsTable, CupRow> {
     createdAtMs,
     updatedAtMs,
     bleAddress,
+    cupFullMl,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -139,6 +151,12 @@ class $CupsTable extends Cups with TableInfo<$CupsTable, CupRow> {
         bleAddress.isAcceptableOrUnknown(data['ble_address']!, _bleAddressMeta),
       );
     }
+    if (data.containsKey('cup_full_ml')) {
+      context.handle(
+        _cupFullMlMeta,
+        cupFullMl.isAcceptableOrUnknown(data['cup_full_ml']!, _cupFullMlMeta),
+      );
+    }
     return context;
   }
 
@@ -172,6 +190,10 @@ class $CupsTable extends Cups with TableInfo<$CupsTable, CupRow> {
         DriftSqlType.string,
         data['${effectivePrefix}ble_address'],
       ),
+      cupFullMl: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}cup_full_ml'],
+      ),
     );
   }
 
@@ -187,6 +209,10 @@ class CupRow extends DataClass implements Insertable<CupRow> {
   final String name;
 
   /// 滿杯容量(mL),水位比例 × 容量 = 水量。
+  ///
+  /// 這裡的 SQL 預設值(350)已經沒有在用:新水杯的容量由
+  /// `IntakeRepository.ensureCup` 明確寫入 `IntakeRepository.defaultCupCapacityMl`。
+  /// 保留原值是為了不改動已安裝裝置上的資料表定義。
   final int capacityMl;
   final int createdAtMs;
   final int updatedAtMs;
@@ -194,6 +220,10 @@ class CupRow extends DataClass implements Insertable<CupRow> {
   /// 水杯自己回報的 BLE 位址(Device Status,韌體 0.4.0 起),例如 `58:E6:C5:12:E0:CE`。
   /// 連結照護系統時當作 `cup_hardware_id`;舊韌體為 null,改用 [id]。
   final String? bleAddress;
+
+  /// 水杯自己回報的滿杯容量(mL,Device Status byte 11..12,用秤校正過的值)。
+  /// 有值時 [capacityMl] 就是這個值,設定頁不能修改;null = 水杯沒回報或沒校正過。
+  final int? cupFullMl;
   const CupRow({
     required this.id,
     required this.name,
@@ -201,6 +231,7 @@ class CupRow extends DataClass implements Insertable<CupRow> {
     required this.createdAtMs,
     required this.updatedAtMs,
     this.bleAddress,
+    this.cupFullMl,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -212,6 +243,9 @@ class CupRow extends DataClass implements Insertable<CupRow> {
     map['updated_at_ms'] = Variable<int>(updatedAtMs);
     if (!nullToAbsent || bleAddress != null) {
       map['ble_address'] = Variable<String>(bleAddress);
+    }
+    if (!nullToAbsent || cupFullMl != null) {
+      map['cup_full_ml'] = Variable<int>(cupFullMl);
     }
     return map;
   }
@@ -226,6 +260,9 @@ class CupRow extends DataClass implements Insertable<CupRow> {
       bleAddress: bleAddress == null && nullToAbsent
           ? const Value.absent()
           : Value(bleAddress),
+      cupFullMl: cupFullMl == null && nullToAbsent
+          ? const Value.absent()
+          : Value(cupFullMl),
     );
   }
 
@@ -241,6 +278,7 @@ class CupRow extends DataClass implements Insertable<CupRow> {
       createdAtMs: serializer.fromJson<int>(json['createdAtMs']),
       updatedAtMs: serializer.fromJson<int>(json['updatedAtMs']),
       bleAddress: serializer.fromJson<String?>(json['bleAddress']),
+      cupFullMl: serializer.fromJson<int?>(json['cupFullMl']),
     );
   }
   @override
@@ -253,6 +291,7 @@ class CupRow extends DataClass implements Insertable<CupRow> {
       'createdAtMs': serializer.toJson<int>(createdAtMs),
       'updatedAtMs': serializer.toJson<int>(updatedAtMs),
       'bleAddress': serializer.toJson<String?>(bleAddress),
+      'cupFullMl': serializer.toJson<int?>(cupFullMl),
     };
   }
 
@@ -263,6 +302,7 @@ class CupRow extends DataClass implements Insertable<CupRow> {
     int? createdAtMs,
     int? updatedAtMs,
     Value<String?> bleAddress = const Value.absent(),
+    Value<int?> cupFullMl = const Value.absent(),
   }) => CupRow(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -270,6 +310,7 @@ class CupRow extends DataClass implements Insertable<CupRow> {
     createdAtMs: createdAtMs ?? this.createdAtMs,
     updatedAtMs: updatedAtMs ?? this.updatedAtMs,
     bleAddress: bleAddress.present ? bleAddress.value : this.bleAddress,
+    cupFullMl: cupFullMl.present ? cupFullMl.value : this.cupFullMl,
   );
   CupRow copyWithCompanion(CupsCompanion data) {
     return CupRow(
@@ -287,6 +328,7 @@ class CupRow extends DataClass implements Insertable<CupRow> {
       bleAddress: data.bleAddress.present
           ? data.bleAddress.value
           : this.bleAddress,
+      cupFullMl: data.cupFullMl.present ? data.cupFullMl.value : this.cupFullMl,
     );
   }
 
@@ -298,14 +340,22 @@ class CupRow extends DataClass implements Insertable<CupRow> {
           ..write('capacityMl: $capacityMl, ')
           ..write('createdAtMs: $createdAtMs, ')
           ..write('updatedAtMs: $updatedAtMs, ')
-          ..write('bleAddress: $bleAddress')
+          ..write('bleAddress: $bleAddress, ')
+          ..write('cupFullMl: $cupFullMl')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, name, capacityMl, createdAtMs, updatedAtMs, bleAddress);
+  int get hashCode => Object.hash(
+    id,
+    name,
+    capacityMl,
+    createdAtMs,
+    updatedAtMs,
+    bleAddress,
+    cupFullMl,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -315,7 +365,8 @@ class CupRow extends DataClass implements Insertable<CupRow> {
           other.capacityMl == this.capacityMl &&
           other.createdAtMs == this.createdAtMs &&
           other.updatedAtMs == this.updatedAtMs &&
-          other.bleAddress == this.bleAddress);
+          other.bleAddress == this.bleAddress &&
+          other.cupFullMl == this.cupFullMl);
 }
 
 class CupsCompanion extends UpdateCompanion<CupRow> {
@@ -325,6 +376,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
   final Value<int> createdAtMs;
   final Value<int> updatedAtMs;
   final Value<String?> bleAddress;
+  final Value<int?> cupFullMl;
   final Value<int> rowid;
   const CupsCompanion({
     this.id = const Value.absent(),
@@ -333,6 +385,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
     this.createdAtMs = const Value.absent(),
     this.updatedAtMs = const Value.absent(),
     this.bleAddress = const Value.absent(),
+    this.cupFullMl = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CupsCompanion.insert({
@@ -342,6 +395,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
     required int createdAtMs,
     required int updatedAtMs,
     this.bleAddress = const Value.absent(),
+    this.cupFullMl = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        name = Value(name),
@@ -354,6 +408,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
     Expression<int>? createdAtMs,
     Expression<int>? updatedAtMs,
     Expression<String>? bleAddress,
+    Expression<int>? cupFullMl,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -363,6 +418,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
       if (createdAtMs != null) 'created_at_ms': createdAtMs,
       if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
       if (bleAddress != null) 'ble_address': bleAddress,
+      if (cupFullMl != null) 'cup_full_ml': cupFullMl,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -374,6 +430,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
     Value<int>? createdAtMs,
     Value<int>? updatedAtMs,
     Value<String?>? bleAddress,
+    Value<int?>? cupFullMl,
     Value<int>? rowid,
   }) {
     return CupsCompanion(
@@ -383,6 +440,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
       createdAtMs: createdAtMs ?? this.createdAtMs,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       bleAddress: bleAddress ?? this.bleAddress,
+      cupFullMl: cupFullMl ?? this.cupFullMl,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -408,6 +466,9 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
     if (bleAddress.present) {
       map['ble_address'] = Variable<String>(bleAddress.value);
     }
+    if (cupFullMl.present) {
+      map['cup_full_ml'] = Variable<int>(cupFullMl.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -423,6 +484,7 @@ class CupsCompanion extends UpdateCompanion<CupRow> {
           ..write('createdAtMs: $createdAtMs, ')
           ..write('updatedAtMs: $updatedAtMs, ')
           ..write('bleAddress: $bleAddress, ')
+          ..write('cupFullMl: $cupFullMl, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1153,6 +1215,15 @@ class $IntakeEventsTable extends IntakeEvents
     ),
   );
   @override
+  late final GeneratedColumnWithTypeConverter<RefillDrinkHint?, String>
+  refillHint = GeneratedColumn<String>(
+    'refill_hint',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  ).withConverter<RefillDrinkHint?>($IntakeEventsTable.$converterrefillHintn);
+  @override
   List<GeneratedColumn> get $columns => [
     id,
     drinkerId,
@@ -1179,6 +1250,7 @@ class $IntakeEventsTable extends IntakeEvents
     syncedAtMs,
     syncError,
     syncExcluded,
+    refillHint,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -1478,6 +1550,12 @@ class $IntakeEventsTable extends IntakeEvents
         DriftSqlType.bool,
         data['${effectivePrefix}sync_excluded'],
       ),
+      refillHint: $IntakeEventsTable.$converterrefillHintn.fromSql(
+        attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}refill_hint'],
+        ),
+      ),
     );
   }
 
@@ -1492,6 +1570,12 @@ class $IntakeEventsTable extends IntakeEvents
       const EnumNameConverter<IntakeSource>(IntakeSource.values);
   static JsonTypeConverter2<IntakeStatus, String, String> $converterstatus =
       const EnumNameConverter<IntakeStatus>(IntakeStatus.values);
+  static JsonTypeConverter2<RefillDrinkHint, String, String>
+  $converterrefillHint = const EnumNameConverter<RefillDrinkHint>(
+    RefillDrinkHint.values,
+  );
+  static JsonTypeConverter2<RefillDrinkHint?, String?, String?>
+  $converterrefillHintn = JsonTypeConverter2.asNullable($converterrefillHint);
 }
 
 class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
@@ -1554,6 +1638,10 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
   /// 紀錄都會標上(Server 會把收到的事件算在 token 所屬的住民身上,連結之前的紀錄
   /// 不能算到他頭上);從備份檔匯入的紀錄也是。
   final bool? syncExcluded;
+
+  /// 「加水時有喝的動作」提示處理過了沒(只存在本機):null = 還沒處理。
+  /// 改這個欄位不動 [updatedAtMs]、不動同步狀態,不會重新上傳照護系統。
+  final RefillDrinkHint? refillHint;
   const IntakeEvent({
     required this.id,
     required this.drinkerId,
@@ -1580,6 +1668,7 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
     this.syncedAtMs,
     this.syncError,
     this.syncExcluded,
+    this.refillHint,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1651,6 +1740,11 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
     if (!nullToAbsent || syncExcluded != null) {
       map['sync_excluded'] = Variable<bool>(syncExcluded);
     }
+    if (!nullToAbsent || refillHint != null) {
+      map['refill_hint'] = Variable<String>(
+        $IntakeEventsTable.$converterrefillHintn.toSql(refillHint),
+      );
+    }
     return map;
   }
 
@@ -1711,6 +1805,9 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
       syncExcluded: syncExcluded == null && nullToAbsent
           ? const Value.absent()
           : Value(syncExcluded),
+      refillHint: refillHint == null && nullToAbsent
+          ? const Value.absent()
+          : Value(refillHint),
     );
   }
 
@@ -1751,6 +1848,9 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
       syncedAtMs: serializer.fromJson<int?>(json['syncedAtMs']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncExcluded: serializer.fromJson<bool?>(json['syncExcluded']),
+      refillHint: $IntakeEventsTable.$converterrefillHintn.fromJson(
+        serializer.fromJson<String?>(json['refillHint']),
+      ),
     );
   }
   @override
@@ -1788,6 +1888,9 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
       'syncedAtMs': serializer.toJson<int?>(syncedAtMs),
       'syncError': serializer.toJson<String?>(syncError),
       'syncExcluded': serializer.toJson<bool?>(syncExcluded),
+      'refillHint': serializer.toJson<String?>(
+        $IntakeEventsTable.$converterrefillHintn.toJson(refillHint),
+      ),
     };
   }
 
@@ -1817,6 +1920,7 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
     Value<int?> syncedAtMs = const Value.absent(),
     Value<String?> syncError = const Value.absent(),
     Value<bool?> syncExcluded = const Value.absent(),
+    Value<RefillDrinkHint?> refillHint = const Value.absent(),
   }) => IntakeEvent(
     id: id ?? this.id,
     drinkerId: drinkerId ?? this.drinkerId,
@@ -1849,6 +1953,7 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
     syncedAtMs: syncedAtMs.present ? syncedAtMs.value : this.syncedAtMs,
     syncError: syncError.present ? syncError.value : this.syncError,
     syncExcluded: syncExcluded.present ? syncExcluded.value : this.syncExcluded,
+    refillHint: refillHint.present ? refillHint.value : this.refillHint,
   );
   IntakeEvent copyWithCompanion(IntakeEventsCompanion data) {
     return IntakeEvent(
@@ -1897,6 +2002,9 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
       syncExcluded: data.syncExcluded.present
           ? data.syncExcluded.value
           : this.syncExcluded,
+      refillHint: data.refillHint.present
+          ? data.refillHint.value
+          : this.refillHint,
     );
   }
 
@@ -1927,7 +2035,8 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
           ..write('fwKey: $fwKey, ')
           ..write('syncedAtMs: $syncedAtMs, ')
           ..write('syncError: $syncError, ')
-          ..write('syncExcluded: $syncExcluded')
+          ..write('syncExcluded: $syncExcluded, ')
+          ..write('refillHint: $refillHint')
           ..write(')'))
         .toString();
   }
@@ -1959,6 +2068,7 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
     syncedAtMs,
     syncError,
     syncExcluded,
+    refillHint,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -1988,7 +2098,8 @@ class IntakeEvent extends DataClass implements Insertable<IntakeEvent> {
           other.fwKey == this.fwKey &&
           other.syncedAtMs == this.syncedAtMs &&
           other.syncError == this.syncError &&
-          other.syncExcluded == this.syncExcluded);
+          other.syncExcluded == this.syncExcluded &&
+          other.refillHint == this.refillHint);
 }
 
 class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
@@ -2017,6 +2128,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
   final Value<int?> syncedAtMs;
   final Value<String?> syncError;
   final Value<bool?> syncExcluded;
+  final Value<RefillDrinkHint?> refillHint;
   final Value<int> rowid;
   const IntakeEventsCompanion({
     this.id = const Value.absent(),
@@ -2044,6 +2156,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
     this.syncedAtMs = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncExcluded = const Value.absent(),
+    this.refillHint = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   IntakeEventsCompanion.insert({
@@ -2072,6 +2185,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
     this.syncedAtMs = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncExcluded = const Value.absent(),
+    this.refillHint = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        drinkerId = Value(drinkerId),
@@ -2108,6 +2222,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
     Expression<int>? syncedAtMs,
     Expression<String>? syncError,
     Expression<bool>? syncExcluded,
+    Expression<String>? refillHint,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -2136,6 +2251,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
       if (syncedAtMs != null) 'synced_at_ms': syncedAtMs,
       if (syncError != null) 'sync_error': syncError,
       if (syncExcluded != null) 'sync_excluded': syncExcluded,
+      if (refillHint != null) 'refill_hint': refillHint,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -2166,6 +2282,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
     Value<int?>? syncedAtMs,
     Value<String?>? syncError,
     Value<bool?>? syncExcluded,
+    Value<RefillDrinkHint?>? refillHint,
     Value<int>? rowid,
   }) {
     return IntakeEventsCompanion(
@@ -2194,6 +2311,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
       syncedAtMs: syncedAtMs ?? this.syncedAtMs,
       syncError: syncError ?? this.syncError,
       syncExcluded: syncExcluded ?? this.syncExcluded,
+      refillHint: refillHint ?? this.refillHint,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -2282,6 +2400,11 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
     if (syncExcluded.present) {
       map['sync_excluded'] = Variable<bool>(syncExcluded.value);
     }
+    if (refillHint.present) {
+      map['refill_hint'] = Variable<String>(
+        $IntakeEventsTable.$converterrefillHintn.toSql(refillHint.value),
+      );
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -2316,6 +2439,7 @@ class IntakeEventsCompanion extends UpdateCompanion<IntakeEvent> {
           ..write('syncedAtMs: $syncedAtMs, ')
           ..write('syncError: $syncError, ')
           ..write('syncExcluded: $syncExcluded, ')
+          ..write('refillHint: $refillHint, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2361,6 +2485,7 @@ typedef $$CupsTableCreateCompanionBuilder = CupsCompanion Function({
   required int createdAtMs,
   required int updatedAtMs,
   Value<String?> bleAddress,
+  Value<int?> cupFullMl,
   Value<int> rowid,
 });
 typedef $$CupsTableUpdateCompanionBuilder = CupsCompanion Function({
@@ -2370,6 +2495,7 @@ typedef $$CupsTableUpdateCompanionBuilder = CupsCompanion Function({
   Value<int> createdAtMs,
   Value<int> updatedAtMs,
   Value<String?> bleAddress,
+  Value<int?> cupFullMl,
   Value<int> rowid,
 });
 
@@ -2408,6 +2534,11 @@ class $$CupsTableFilterComposer extends Composer<_$AppDatabase, $CupsTable> {
 
   ColumnFilters<String> get bleAddress => $composableBuilder(
     column: $table.bleAddress,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get cupFullMl => $composableBuilder(
+    column: $table.cupFullMl,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2449,6 +2580,11 @@ class $$CupsTableOrderingComposer extends Composer<_$AppDatabase, $CupsTable> {
     column: $table.bleAddress,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get cupFullMl => $composableBuilder(
+    column: $table.cupFullMl,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CupsTableAnnotationComposer
@@ -2485,6 +2621,9 @@ class $$CupsTableAnnotationComposer
     column: $table.bleAddress,
     builder: (column) => column,
   );
+
+  GeneratedColumn<int> get cupFullMl =>
+      $composableBuilder(column: $table.cupFullMl, builder: (column) => column);
 }
 
 class $$CupsTableTableManager
@@ -2521,6 +2660,7 @@ class $$CupsTableTableManager
                 Value<int> createdAtMs = const Value.absent(),
                 Value<int> updatedAtMs = const Value.absent(),
                 Value<String?> bleAddress = const Value.absent(),
+                Value<int?> cupFullMl = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CupsCompanion(
                 id: id,
@@ -2529,6 +2669,7 @@ class $$CupsTableTableManager
                 createdAtMs: createdAtMs,
                 updatedAtMs: updatedAtMs,
                 bleAddress: bleAddress,
+                cupFullMl: cupFullMl,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2539,6 +2680,7 @@ class $$CupsTableTableManager
                 required int createdAtMs,
                 required int updatedAtMs,
                 Value<String?> bleAddress = const Value.absent(),
+                Value<int?> cupFullMl = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CupsCompanion.insert(
                 id: id,
@@ -2547,6 +2689,7 @@ class $$CupsTableTableManager
                 createdAtMs: createdAtMs,
                 updatedAtMs: updatedAtMs,
                 bleAddress: bleAddress,
+                cupFullMl: cupFullMl,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -2933,6 +3076,7 @@ typedef $$IntakeEventsTableCreateCompanionBuilder =
       Value<int?> syncedAtMs,
       Value<String?> syncError,
       Value<bool?> syncExcluded,
+      Value<RefillDrinkHint?> refillHint,
       Value<int> rowid,
     });
 typedef $$IntakeEventsTableUpdateCompanionBuilder =
@@ -2962,6 +3106,7 @@ typedef $$IntakeEventsTableUpdateCompanionBuilder =
       Value<int?> syncedAtMs,
       Value<String?> syncError,
       Value<bool?> syncExcluded,
+      Value<RefillDrinkHint?> refillHint,
       Value<int> rowid,
     });
 
@@ -3119,6 +3264,12 @@ class $$IntakeEventsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnWithTypeConverterFilters<RefillDrinkHint?, RefillDrinkHint, String>
+  get refillHint => $composableBuilder(
+    column: $table.refillHint,
+    builder: (column) => ColumnWithTypeConverterFilters(column),
+  );
+
   $$DrinkersTableFilterComposer get drinkerId {
     final $$DrinkersTableFilterComposer composer = $composerBuilder(
       composer: this,
@@ -3272,6 +3423,11 @@ class $$IntakeEventsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get refillHint => $composableBuilder(
+    column: $table.refillHint,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$DrinkersTableOrderingComposer get drinkerId {
     final $$DrinkersTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -3397,6 +3553,12 @@ class $$IntakeEventsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumnWithTypeConverter<RefillDrinkHint?, String> get refillHint =>
+      $composableBuilder(
+        column: $table.refillHint,
+        builder: (column) => column,
+      );
+
   $$DrinkersTableAnnotationComposer get drinkerId {
     final $$DrinkersTableAnnotationComposer composer = $composerBuilder(
       composer: this,
@@ -3474,6 +3636,7 @@ class $$IntakeEventsTableTableManager
                 Value<int?> syncedAtMs = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<bool?> syncExcluded = const Value.absent(),
+                Value<RefillDrinkHint?> refillHint = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => IntakeEventsCompanion(
                 id: id,
@@ -3501,6 +3664,7 @@ class $$IntakeEventsTableTableManager
                 syncedAtMs: syncedAtMs,
                 syncError: syncError,
                 syncExcluded: syncExcluded,
+                refillHint: refillHint,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -3530,6 +3694,7 @@ class $$IntakeEventsTableTableManager
                 Value<int?> syncedAtMs = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<bool?> syncExcluded = const Value.absent(),
+                Value<RefillDrinkHint?> refillHint = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => IntakeEventsCompanion.insert(
                 id: id,
@@ -3557,6 +3722,7 @@ class $$IntakeEventsTableTableManager
                 syncedAtMs: syncedAtMs,
                 syncError: syncError,
                 syncExcluded: syncExcluded,
+                refillHint: refillHint,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

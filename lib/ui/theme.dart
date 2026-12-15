@@ -11,6 +11,9 @@ class AppColors {
   static const ink = Color(0xFF1F2D2D);
   static const muted = Color(0xFF6B7A7A);
 
+  /// 「已記錄」的綠色(水杯頁狀態列)。
+  static const green = Color(0xFF2E7D32);
+
   // 夜間色(水杯休眠中):柔和的靛藍,和警示用的橘/紅區隔,不會讓人以為出錯。
   /// 休眠的主色:圖示、強調文字。
   static const night = Color(0xFF4A55C4);

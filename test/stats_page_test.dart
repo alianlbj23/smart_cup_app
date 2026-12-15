@@ -353,4 +353,98 @@ void main() {
     await reveal(tester, find.text('14:05'));
     expect(find.text('時間為估計'), findsOneWidget);
   });
+
+  group('韌體的加水、拿起時有喝的動作', () {
+    Future<IntakeEvent> addRefill(WidgetTester tester,
+            {bool sawDrinking = true}) async =>
+        (await tester.runAsync(() async {
+          await repo.ensureCup('AA:BB', 'SmartCup');
+          return (await repo.addFirmwareEvent(
+            cupId: 'AA:BB',
+            dedupKey: '9:1:40:180',
+            kind: IntakeKind.refill,
+            ml: 196,
+            startedAt: DateTime(2026, 11, 23, 14, 20),
+            timeEstimated: false,
+            capacityMl: 280,
+            levelBeforePct: 20,
+            levelAfterPct: 90,
+            sawDrinking: sawDrinking,
+            tooLong: false,
+            seq: 9,
+          ))
+              .event;
+        }))!;
+
+    testWidgets('提示可能有喝水沒記到;補記喝水 → 新增手動喝水,加水本身不變、不重新上傳',
+        (tester) async {
+      final refill = await addRefill(tester);
+      await tester.runAsync(() => repo.markSynced(
+          [(id: refill.id, updatedAtMs: refill.updatedAtMs)]));
+      await pumpPage(tester);
+      await reveal(tester, find.text('補記喝水'));
+      expect(find.text('這次拿起時有喝的動作,可能有喝水沒記到'), findsOneWidget);
+      expect(find.text('沒有喝'), findsOneWidget);
+
+      await tester.tap(find.text('補記喝水'));
+      await tester.pumpAndSettle();
+      // 預設:那次拿起的時間、喝水。
+      expect(find.text('14:20'), findsWidgets);
+      await tester.enterText(find.byKey(const ValueKey('event-ml')), '120');
+      await tester.tap(find.text('儲存'));
+      await settle(tester);
+
+      expect(find.text('補記喝水'), findsNothing, reason: '處理過就不再提示');
+      await toTop(tester);
+      expect(dayTotal(tester), '今日 870 / 1,500 mL');
+      final after = (await tester.runAsync(() => repo.event(refill.id)))!;
+      expect((after.kind, after.status, after.ml),
+          (IntakeKind.refill, IntakeStatus.ok, 196));
+      expect(after.refillHint, RefillDrinkHint.recorded);
+      expect(after.updatedAtMs, refill.updatedAtMs);
+      expect(after.syncedAtMs, isNotNull, reason: '加水那一筆不用重新上傳');
+      final today = (await tester.runAsync(() => repo.eventsOnDay(now)))!;
+      final drink = today.where((e) => e.ml == 120).single;
+      expect((drink.kind, drink.source), (IntakeKind.drink, IntakeSource.manual));
+      expect(drink.startedAt, DateTime(2026, 11, 23, 14, 20));
+    });
+
+    testWidgets('沒有喝 → 不再提示,紀錄本身(含同步狀態)不變', (tester) async {
+      final refill = await addRefill(tester);
+      await pumpPage(tester);
+      await reveal(tester, find.text('沒有喝'));
+      await tester.tap(find.text('沒有喝'));
+      await settle(tester);
+
+      expect(find.text('沒有喝'), findsNothing);
+      expect(find.text('這次拿起時有喝的動作,可能有喝水沒記到'), findsNothing);
+      final after = (await tester.runAsync(() => repo.event(refill.id)))!;
+      expect(after.refillHint, RefillDrinkHint.dismissed);
+      expect((after.status, after.updatedAtMs, after.syncedAtMs),
+          (IntakeStatus.ok, refill.updatedAtMs, null));
+      await toTop(tester);
+      expect(dayTotal(tester), '今日 750 / 1,500 mL');
+    });
+
+    testWidgets('補記的對話框按取消:什麼都不改', (tester) async {
+      final refill = await addRefill(tester);
+      await pumpPage(tester);
+      await reveal(tester, find.text('補記喝水'));
+      await tester.tap(find.text('補記喝水'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await settle(tester);
+      expect(find.text('補記喝水'), findsOneWidget);
+      expect((await tester.runAsync(() => repo.event(refill.id)))!.refillHint,
+          isNull);
+    });
+
+    testWidgets('拿起時沒有喝的動作:不提示', (tester) async {
+      await addRefill(tester, sawDrinking: false);
+      await pumpPage(tester);
+      await reveal(tester, find.text('14:20'));
+      expect(find.text('補記喝水'), findsNothing);
+      expect(find.text('這次拿起時有喝的動作,可能有喝水沒記到'), findsNothing);
+    });
+  });
 }

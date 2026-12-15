@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../services/ble_service.dart' show BleDeviceInfo;
+import '../state/care_link_manager.dart';
 import '../state/cup_connection_manager.dart';
 import 'theme.dart';
 
@@ -45,22 +47,59 @@ Future<void> confirmForgetCup(
 }
 
 /// 掃描並配對水杯;連線成功後關閉,取消則回頭連線先前的水杯。
+///
+/// 已連結照護系統([care])時,清單標出已連結的水杯(「已連結 ○○」);選別的水杯要先
+/// 確認,免得住民的喝水算到別人的水杯、或用別人的水杯喝卻沒記到。
 Future<void> showCupPairingDialog(
   BuildContext context,
-  CupConnectionManager manager,
-) async {
+  CupConnectionManager manager, {
+  CareLinkManager? care,
+}) async {
   manager.beginPairing();
   final paired = await showDialog<bool>(
     context: context,
-    builder: (context) => _CupPairingDialog(manager: manager),
+    builder: (context) => _CupPairingDialog(manager: manager, care: care),
   );
   if (paired != true) await manager.cancelPairing();
 }
 
+/// 已連結照護系統、卻選了不是已連結的水杯:問一次要不要連。
+Future<bool> confirmOtherCup(
+  BuildContext context,
+  CareLinkManager care,
+  BleDeviceInfo device,
+) async {
+  final name = care.linkedResidentDisplay ?? '已連結住民';
+  final cupName = care.link?.cupName ?? '';
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('這不是已連結的水杯'),
+      content: Text(
+        '${cupName.isEmpty ? '' : '$name 的水杯是「$cupName」。'}'
+        '「${cupDisplayName(device.deviceName)}」不是 $name 的水杯,'
+        '用它喝的水不會記在 $name 身上。\n確定要連到這個水杯嗎?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('仍要連線'),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
 class _CupPairingDialog extends StatefulWidget {
-  const _CupPairingDialog({required this.manager});
+  const _CupPairingDialog({required this.manager, this.care});
 
   final CupConnectionManager manager;
+  final CareLinkManager? care;
 
   @override
   State<_CupPairingDialog> createState() => _CupPairingDialogState();
@@ -98,6 +137,16 @@ class _CupPairingDialogState extends State<_CupPairingDialog> {
       }
     }
     setState(() {});
+  }
+
+  Future<void> _pick(BleDeviceInfo d, {required bool linked}) async {
+    final care = widget.care;
+    if (care != null && care.isLinked && !linked) {
+      if (!await confirmOtherCup(context, care, d) || !mounted) return;
+      if (_pendingId != null) return; // 確認期間已經選了別的
+    }
+    setState(() => _pendingId = d.deviceId);
+    widget.manager.connectTo(d);
   }
 
   @override
@@ -160,6 +209,8 @@ class _CupPairingDialogState extends State<_CupPairingDialog> {
                       separatorBuilder: (_, _) => const Divider(),
                       itemBuilder: (context, i) {
                         final d = m.scanResults[i];
+                        final care = widget.care;
+                        final linked = care?.isLinkedCup(d.deviceId) ?? false;
                         return ListTile(
                           enabled: !connecting,
                           contentPadding:
@@ -167,12 +218,22 @@ class _CupPairingDialogState extends State<_CupPairingDialog> {
                           leading: const Icon(Icons.local_drink,
                               color: AppColors.teal),
                           title: Text(cupDisplayName(d.deviceName)),
-                          subtitle: Text(d.deviceId, style: mutedSmall),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(d.deviceId, style: mutedSmall),
+                              if (linked)
+                                Text(
+                                  '已連結 ${care!.linkedResidentDisplay}',
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.teal,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                            ],
+                          ),
                           trailing: Text('${d.rssi} dBm', style: mutedSmall),
-                          onTap: () {
-                            setState(() => _pendingId = d.deviceId);
-                            m.connectTo(d);
-                          },
+                          onTap: () => _pick(d, linked: linked),
                         );
                       },
                     ),

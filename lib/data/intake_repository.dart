@@ -12,7 +12,8 @@ export 'database.dart'
         IntakeEvent,
         IntakeKind,
         IntakeSource,
-        IntakeStatus;
+        IntakeStatus,
+        RefillDrinkHint;
 
 /// 當地日期 key:yyyy-MM-dd(依 [t] 自己的時區)。
 String dayKey(DateTime t) =>
@@ -39,6 +40,14 @@ extension IntakeEventX on IntakeEvent {
   /// 是否計入飲水量:喝水且狀態正常。
   bool get countsAsIntake =>
       kind == IntakeKind.drink && status == IntakeStatus.ok;
+
+  /// 要不要提示「這次拿起時有喝的動作,可能有喝水沒記到」:韌體送來的加水、
+  /// 拿起時出現過「飲用中」姿態、使用者還沒處理過。加水本身照樣不計入。
+  bool get showsRefillDrinkHint =>
+      kind == IntakeKind.refill &&
+      status == IntakeStatus.ok &&
+      (sawDrinking ?? false) &&
+      refillHint == null;
 }
 
 /// [IntakeRepository.addFirmwareEvent] 的結果:[created] 為 false 代表這筆事件
@@ -211,6 +220,17 @@ class IntakeRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 水杯回報的滿杯容量(Device Status,用秤校正過的值):[fullMl] 有值時容量改成它,
+  /// 並記下來源(設定頁不能改);null = 水杯說沒校正過,解除鎖定、容量維持原值。
+  Future<void> setCupCapacityFromCup(String id, int? fullMl) async {
+    await (_db.update(_db.cups)..where((c) => c.id.equals(id))).write(
+        CupsCompanion(
+            capacityMl: fullMl == null ? const Value.absent() : Value(fullMl),
+            cupFullMl: Value(fullMl),
+            updatedAtMs: Value(_nowMs)));
+    notifyListeners();
+  }
+
   /// 記下水杯自己回報的 BLE 位址(Device Status,韌體 0.4.0 起)。
   Future<void> setCupBleAddress(String id, String address) async {
     await (_db.update(_db.cups)..where((c) => c.id.equals(id))).write(
@@ -361,6 +381,16 @@ class IntakeRepository extends ChangeNotifier {
         syncError: const Value(null),
       ));
     });
+    notifyListeners();
+  }
+
+  /// 「加水時有喝的動作」提示處理過了(只存在本機)。
+  ///
+  /// 不動 updatedAtMs 與同步狀態:這不是紀錄的修改,不會重新上傳照護系統,
+  /// 上傳的內容也不包含這個欄位。
+  Future<void> resolveRefillHint(String id, RefillDrinkHint result) async {
+    await (_db.update(_db.intakeEvents)..where((e) => e.id.equals(id)))
+        .write(IntakeEventsCompanion(refillHint: Value(result)));
     notifyListeners();
   }
 

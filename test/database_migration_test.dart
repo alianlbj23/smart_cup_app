@@ -26,7 +26,7 @@ const _schemaV1 = [
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
-  test('schema 1 → 3:舊資料保留,新欄位為預設值,去重索引可用', () async {
+  test('schema 1 → 4:舊資料保留,新欄位為預設值,去重索引可用', () async {
     final startedAtMs = DateTime(2026, 11, 20, 8).millisecondsSinceEpoch;
     final db = AppDatabase(NativeDatabase.memory(setup: (raw) {
       for (final sql in _schemaV1) {
@@ -46,14 +46,14 @@ void main() {
     final repo = IntakeRepository(db);
     await repo.init();
 
-    expect(db.schemaVersion, 3);
+    expect(db.schemaVersion, 4);
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.data.values.single, 3);
+    expect(version.data.values.single, 4);
 
     // 舊資料原封不動。
     final cup = (await repo.cup('AA:BB'))!;
-    expect((cup.name, cup.capacityMl, cup.bleAddress),
-        ('SmartCup-E0CE', 420, null));
+    expect((cup.name, cup.capacityMl, cup.bleAddress, cup.cupFullMl),
+        ('SmartCup-E0CE', 420, null, null));
     expect(repo.dailyGoalMl, 1800);
     expect(repo.goalFromServer, isFalse);
     expect(repo.goalMl, 1800, reason: '未連結:維持單機版的目標');
@@ -65,7 +65,7 @@ void main() {
       [
         e.capacityMl, e.levelBeforePct, e.levelAfterPct, e.timeEstimated,
         e.sawDrinking, e.tooLong, e.fwSeq, e.fwKey, e.syncedAtMs, e.syncError,
-        e.syncExcluded,
+        e.syncExcluded, e.refillHint,
       ],
       everyElement(isNull),
     );
@@ -116,8 +116,8 @@ void main() {
     /// 開一個 schema [from] 的資料庫,裡面有 350 mL、420 mL 兩個水杯和一筆用 350 mL
     /// 換算的喝水紀錄,再用現在的 App 打開(升級)。
     Future<(AppDatabase, IntakeRepository)> upgradeFrom(int from) async {
-      // schema 2 和 3 的資料表一樣(3 只改資料),schema 2 的定義直接取自現在的版本。
-      final ddl = from == 1 ? _schemaV1 : await _currentSchema();
+      // schema 2 和 3 的資料表一樣(3 只改資料),定義取自現在的版本拿掉 schema 4 的欄位。
+      final ddl = from == 1 ? _schemaV1 : await _schemaV3();
       final db = AppDatabase(NativeDatabase.memory(setup: (raw) {
         for (final sql in ddl) {
           raw.execute(sql);
@@ -144,7 +144,7 @@ void main() {
       test('從 schema $from 升級:350 → 276,改過的容量和過去的紀錄不動', () async {
         final (db, repo) = await upgradeFrom(from);
         final version = await db.customSelect('PRAGMA user_version').getSingle();
-        expect(version.data.values.single, 3);
+        expect(version.data.values.single, 4);
 
         final untouched = (await repo.cup('AA:BB'))!;
         expect(untouched.capacityMl, 276);
@@ -161,7 +161,7 @@ void main() {
     }
 
     test('已經是 schema 3:使用者自己設成 350 mL 的水杯不會再被改掉', () async {
-      final ddl = await _currentSchema();
+      final ddl = await _schemaV3();
       final db = AppDatabase(NativeDatabase.memory(setup: (raw) {
         for (final sql in ddl) {
           raw.execute(sql);
@@ -179,7 +179,39 @@ void main() {
     });
   });
 
-  test('全新安裝直接是 schema 3', () async {
+  test('schema 3 → 4:水杯的滿杯容量、加水提示欄位為 null,其他資料不動', () async {
+    final ddl = await _schemaV3();
+    final db = AppDatabase(NativeDatabase.memory(setup: (raw) {
+      for (final sql in ddl) {
+        raw.execute(sql);
+      }
+      raw.execute('INSERT INTO cups (id, name, capacity_ml, created_at_ms, updated_at_ms) '
+          "VALUES ('AA:BB', 'SmartCup-E0CE', 300, 1, 2)");
+      raw.execute("INSERT INTO drinkers (id, name, updated_at_ms) VALUES ('me', '我', 3)");
+      raw.execute(
+        'INSERT INTO intake_events (id, drinker_id, cup_id, kind, ml, started_at_ms, '
+        'tz_offset_min, local_day, source, status, updated_at_ms, saw_drinking, '
+        'synced_at_ms) '
+        "VALUES ('e1', 'me', 'AA:BB', 'refill', 120, 1000, 480, '2026-11-20', "
+        "'firmware', 'ok', 9, 1, 10)",
+      );
+      raw.execute('PRAGMA user_version = 3');
+    }));
+    addTearDown(db.close);
+    final repo = IntakeRepository(db);
+    await repo.init();
+
+    final version = await db.customSelect('PRAGMA user_version').getSingle();
+    expect(version.data.values.single, 4);
+    final cup = (await repo.cup('AA:BB'))!;
+    expect((cup.capacityMl, cup.updatedAtMs, cup.cupFullMl), (300, 2, null));
+    final e = (await repo.allEvents()).single;
+    expect((e.kind, e.sawDrinking, e.refillHint, e.updatedAtMs, e.syncedAtMs),
+        (IntakeKind.refill, true, null, 9, 10));
+    expect(e.showsRefillDrinkHint, isTrue);
+  });
+
+  test('全新安裝直接是 schema 4', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     final repo = IntakeRepository(db);
@@ -189,13 +221,16 @@ void main() {
         .get();
     expect(indexes.map((r) => r.read<String>('name')), contains('idx_intake_fw'));
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.data.values.single, 3);
+    expect(version.data.values.single, 4);
   });
 }
 
-/// 現在這一版 App 全新安裝時建立的資料表與索引。
-Future<List<String>> _currentSchema() async {
+/// schema 3(App 1.1.10 以前)的資料表與索引:現在這一版全新安裝時建立的,
+/// 拿掉 schema 4 新增的欄位。
+Future<List<String>> _schemaV3() async {
   final db = AppDatabase(NativeDatabase.memory());
+  await db.customStatement('ALTER TABLE cups DROP COLUMN cup_full_ml');
+  await db.customStatement('ALTER TABLE intake_events DROP COLUMN refill_hint');
   final rows = await db
       .customSelect('SELECT sql FROM sqlite_master WHERE sql IS NOT NULL')
       .get();

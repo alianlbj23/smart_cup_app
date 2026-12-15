@@ -159,6 +159,8 @@ String describePacket(CupDataPacket p) => switch (p) {
         '姿態角 pitch ${p.pitchDegrees.toStringAsFixed(1)}° · '
             'roll ${p.rollDegrees.toStringAsFixed(1)}°',
       StatePacket() => describeState(p),
+      // 即時資料不會寫入接收紀錄,此處僅為 switch 完整性。
+      DetectPacket() => '偵測進度 ${p.phase.name}',
       DrinkEventPacket() => describeDrinkEvent(p),
       DummyDataPacket() => '測試值 ${p.value}',
       UnknownPacket() =>

@@ -82,7 +82,7 @@ jobs:
           cache: true
 
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Analyze
         run: flutter analyze
@@ -136,7 +136,7 @@ jobs:
         run: flutter --version
 
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       # 自動更新在 Windows 上「解壓縮 → 替換檔案 → 重新啟動」的流程只有在 Windows 才測得到。
       - name: Test the Windows updater

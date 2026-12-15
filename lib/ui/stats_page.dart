@@ -339,6 +339,32 @@ class _StatsPageState extends State<StatsPage> {
     });
   }
 
+  /// 韌體的加水、拿起時有喝的動作:補記一筆手動喝水(時間預設為那次拿起的時間)。
+  /// 加水事件本身不動(照護系統的合約:加水一律不計入),只在本機記下「處理過了」。
+  /// 取消對話框則什麼都不改。
+  Future<void> _addDrinkForRefillHint(IntakeEvent e) async {
+    final r = await showIntakeEventDialog(
+      context,
+      day: startOfDay(e.startedAt),
+      initialTime: e.startedAt,
+      now: _now,
+    );
+    if (r is! IntakeEventSave) return;
+    await _guard(() async {
+      await widget.repo.addEvent(
+        kind: r.kind,
+        ml: r.ml,
+        startedAt: r.time,
+        source: IntakeSource.manual,
+      );
+      await widget.repo.resolveRefillHint(e.id, RefillDrinkHint.recorded);
+    });
+  }
+
+  /// 韌體的加水、拿起時有喝的動作:使用者說沒有喝,不再提示。
+  Future<void> _dismissRefillHint(IntakeEvent e) => _guard(
+      () => widget.repo.resolveRefillHint(e.id, RefillDrinkHint.dismissed));
+
   // ------------------------------------------------------------ 畫面
 
   @override
@@ -614,6 +640,8 @@ class _StatsPageState extends State<StatsPage> {
             onReject: () => e.kind == IntakeKind.refill
                 ? _confirmRefill(e)
                 : _rejectDrink(e),
+            onAddDrinkForRefill: () => _addDrinkForRefillHint(e),
+            onDismissRefillHint: () => _dismissRefillHint(e),
           ),
         ],
       ],
@@ -785,9 +813,15 @@ class _EventRow extends StatelessWidget {
     required this.onTap,
     required this.onConfirm,
     required this.onReject,
+    this.onAddDrinkForRefill,
+    this.onDismissRefillHint,
     this.readOnly = false,
     this.addedOnServer = false,
   });
+
+  /// 韌體的加水、拿起時有喝的動作(提示可能有喝水沒記到):「補記喝水」、「沒有喝」。
+  final VoidCallback? onAddDrinkForRefill;
+  final VoidCallback? onDismissRefillHint;
 
   final IntakeEvent event;
   final VoidCallback onTap;
@@ -885,6 +919,25 @@ class _EventRow extends StatelessWidget {
                             onPressed: onConfirm,
                             child: const Text('確認是喝水')),
                       ],
+              ),
+            ] else if (e.showsRefillDrinkHint && !readOnly) ...[
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Text('這次拿起時有喝的動作,可能有喝水沒記到',
+                    textAlign: TextAlign.end, style: mutedSmall),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                      onPressed: onDismissRefillHint,
+                      child: const Text('沒有喝')),
+                  FilledButton.tonal(
+                      onPressed: onAddDrinkForRefill,
+                      child: const Text('補記喝水')),
+                ],
               ),
             ] else if (!counts)
               const Padding(

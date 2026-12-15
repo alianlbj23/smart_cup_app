@@ -68,8 +68,12 @@ class CupConnectionManager extends ChangeNotifier {
     this.backgroundRetryInterval = const Duration(seconds: 10),
     this.fastRetryInterval = const Duration(seconds: 2),
     this.fastRetryCount = 20,
+    this.timeSyncInterval = const Duration(hours: 1),
+    this.wakeTimeSyncMinGap = const Duration(minutes: 5),
+    DateTime Function()? clock,
   })  : _ble = ble,
-        _store = store ?? DeviceStore() {
+        _store = store ?? DeviceStore(),
+        _clock = clock ?? DateTime.now {
     _subs = [
       ble.connectionState.listen(_onBleState),
       ble.scanResults.listen(_onScanResults),
@@ -100,7 +104,23 @@ class CupConnectionManager extends ChangeNotifier {
   /// (水杯可能關機或不在附近,一直掃描會耗手機的電)。
   final int fastRetryCount;
 
+  /// 連線 Ready 期間隔多久重寫一次時間。水杯的時鐘(RC)一天會漂移約 1%,
+  /// 連線常常一連好幾天,只在連上時對時一次不夠。
+  ///
+  /// 不用計時器:連線中水杯至少每 10 秒會送一筆封包(休眠中的 STATE keepalive),
+  /// 收到封包時檢查距離上一次對時是否已經超過這段時間。
+  final Duration timeSyncInterval;
+
+  /// 水杯喚醒(STATE = 活動中)時也重寫時間,但距離上一次寫時間至少要隔這麼久。
+  final Duration wakeTimeSyncMinGap;
+
+  /// 寫進水杯的時間、對時的節流判斷用。
+  final DateTime Function() _clock;
+
   Timer? _retryTimer;
+
+  /// 這次連線最後一次寫時間(不論成功或失敗)的時間。
+  DateTime? _lastTimeSyncAt;
 
   /// 連續幾次自動重試都找不到;連上、或使用者自己操作時歸零。
   int _notFoundStreak = 0;
@@ -116,6 +136,9 @@ class CupConnectionManager extends ChangeNotifier {
 
   /// 超過此時間沒收到 ATTITUDE 就視為過期(韌體約每秒 5 次)。
   static const attitudeStaleAfter = Duration(seconds: 2);
+
+  /// 超過此時間沒收到 DETECT 就視為過期(進行中的階段韌體約每秒重送一次)。
+  static const detectStaleAfter = Duration(seconds: 3);
 
   /// 休眠中韌體每 10 秒送一次 STATE keepalive;超過此時間(約 3 次)沒收到
   /// 就不再當作休眠中,回到一般的過期判斷。
@@ -148,6 +171,9 @@ class CupConnectionManager extends ChangeNotifier {
   final _attitudeDisplay = AttitudeDisplayFilter();
   StatePacket? _latestState;
   DateTime? _latestStateAt;
+  DetectPacket? _latestDetect;
+  DateTime? _latestDetectAt;
+  DateTime? _latestDetectNoneAt;
 
   /// [BleService.connect] 已完成,之後的斷線才算「連線中斷」。
   bool _linkUp = false;
@@ -217,6 +243,22 @@ class CupConnectionManager extends ChangeNotifier {
 
   /// 收到 [latestState] 的手機時間。
   DateTime? get latestStateAt => _latestStateAt;
+
+  /// 最近一筆偵測進度(DETECT,韌體 0.9.10 起);這次連線還沒收到、已斷線或已換杯時
+  /// 為 null。
+  DetectPacket? get latestDetect => _latestDetect;
+
+  /// 收到 [latestDetect] 的手機時間。
+  DateTime? get latestDetectAt => _latestDetectAt;
+
+  /// 最近一次收到「沒有明顯變化,這次不記錄」(DETECT 階段 result_none)的手機時間。
+  /// 韌體接著可能馬上送 idle,畫面靠這個時間把結果多顯示幾秒。斷線時清除。
+  DateTime? get latestDetectNoneAt => _latestDetectNoneAt;
+
+  /// [latestDetect] 是否已超過 [detectStaleAfter] 沒更新。idle / result_none
+  /// 只在階段改變時送,舊了也是正確的狀態;呼叫端通常只對進行中的階段看這個值。
+  bool isDetectStale(DateTime now) =>
+      _isStale(_latestDetectAt, now, detectStaleAfter);
 
   /// 水杯是否休眠中:最新 STATE 為休眠,且收到它到 [now] 不超過
   /// [dozeKeepaliveTimeout]。
@@ -420,7 +462,8 @@ class CupConnectionManager extends ChangeNotifier {
       _linkUp = true;
       _setState(CupConnectionState.serviceDiscovered);
 
-      await _ble.writeTimeSync(DateTime.now().millisecondsSinceEpoch ~/ 1000);
+      _lastTimeSyncAt = _clock();
+      await _ble.writeTimeSync(_lastTimeSyncAt!.millisecondsSinceEpoch ~/ 1000);
       if (session != _session) return;
 
       try {
@@ -526,6 +569,7 @@ class CupConnectionManager extends ChangeNotifier {
   void _onData(CupDataPacket packet) {
     if (!_linkUp) return;
     final now = DateTime.now();
+    _maybePeriodicTimeSync();
     _packets.add(packet);
     switch (packet) {
       case AttitudePacket():
@@ -541,6 +585,15 @@ class CupConnectionManager extends ChangeNotifier {
         _waterDisplay.onLive(packet.fillFraction);
         notifyListeners();
         return;
+      case DetectPacket():
+        // 偵測進度(階段改變時、進行中約每秒一次,只給水杯頁的狀態列):
+        // 和 ATTITUDE 一樣不計數、不記錄、不回 ACK,只保留最新值。
+        _latestDetect = packet;
+        _latestDetectAt = now;
+        if (packet.phase == DetectPhase.resultNone) _latestDetectNoneAt = now;
+        if (packet.phase.inProgress) _latestDetectNoneAt = null;
+        notifyListeners();
+        return;
       case WaterPacket():
         _latestWater = packet;
         _latestWaterAt = now;
@@ -554,6 +607,8 @@ class CupConnectionManager extends ChangeNotifier {
         final repeat = _latestState?.activity == packet.activity;
         _latestState = packet;
         _latestStateAt = now;
+        // 喚醒時順便對時(水杯的時鐘會漂移);節流在 _maybeWakeTimeSync 裡。
+        if (packet.activity == CupActivity.active) _maybeWakeTimeSync();
         if (repeat) {
           notifyListeners();
           unawaited(_ble.writeAck().catchError((Object e) {
@@ -622,6 +677,37 @@ class CupConnectionManager extends ChangeNotifier {
     return true;
   }
 
+  // ---------------------------------------------------------------- 對時
+
+  /// 距離上一次寫時間超過 [timeSyncInterval] 就重寫(收到任何封包時檢查)。
+  void _maybePeriodicTimeSync() {
+    if (_state != CupConnectionState.ready) return;
+    final last = _lastTimeSyncAt;
+    if (last != null && _clock().difference(last) < timeSyncInterval) return;
+    unawaited(_resyncTime('定期'));
+  }
+
+  /// 收到「活動中」STATE:距離上一次寫時間超過 [wakeTimeSyncMinGap] 才重寫。
+  /// (連上時韌體會補送一次 STATE,剛對過時就不再寫。)
+  void _maybeWakeTimeSync() {
+    if (_state != CupConnectionState.ready) return;
+    final last = _lastTimeSyncAt;
+    if (last != null && _clock().difference(last) < wakeTimeSyncMinGap) return;
+    unawaited(_resyncTime('喚醒'));
+  }
+
+  /// 連線中重寫時間。失敗只記 log,不影響連線;下一次定期或喚醒時再寫。
+  Future<void> _resyncTime(String reason) async {
+    if (!_linkUp || _state != CupConnectionState.ready) return;
+    final now = _clock();
+    _lastTimeSyncAt = now;
+    try {
+      await _ble.writeTimeSync(now.millisecondsSinceEpoch ~/ 1000);
+    } catch (e) {
+      debugPrint('[Cup] $reason對時失敗:$e');
+    }
+  }
+
   void _onStatus(DeviceStatus status) {
     if (!_linkUp) return;
     _deviceStatus = status;
@@ -645,9 +731,11 @@ class CupConnectionManager extends ChangeNotifier {
     _deviceId = null;
     _deviceName = null;
     _deviceStatus = null;
-    // 即時姿態角與休眠狀態只對目前連線有意義,斷線即清除。
+    _lastTimeSyncAt = null;
+    // 即時姿態角、休眠狀態與偵測進度只對目前連線有意義,斷線即清除。
     _clearAttitude();
     _clearState();
+    _clearDetect();
   }
 
   void _clearReadings() {
@@ -659,6 +747,13 @@ class CupConnectionManager extends ChangeNotifier {
     _latestPoseAt = null;
     _clearAttitude();
     _clearState();
+    _clearDetect();
+  }
+
+  void _clearDetect() {
+    _latestDetect = null;
+    _latestDetectAt = null;
+    _latestDetectNoneAt = null;
   }
 
   void _clearAttitude() {

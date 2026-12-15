@@ -314,6 +314,77 @@ class DrinkEventPacket extends CupDataPacket {
       '$seq:$timestamp:$beforeHalfPercent:$afterHalfPercent';
 }
 
+/// 韌體偵測喝水/加水的進度(type 0x09 的 bits 2..0)。
+enum DetectPhase {
+  /// 杯子放著,等拿起或水位變化。
+  idle,
+
+  /// 杯子拿起來了,放回桌上後才判斷。
+  lifted,
+
+  /// 放回桌上,等水位穩定。
+  settling,
+
+  /// 水位上升(加水),等穩定後記錄。
+  risePending,
+
+  /// 水位下降,確認中。
+  dropPending,
+
+  /// 校正中,暫停記錄。
+  paused,
+
+  /// 這次沒有明顯變化,不記錄。
+  resultNone,
+
+  /// 未定義的代碼(7)。
+  unknown;
+
+  static DetectPhase fromCode(int code) =>
+      code >= 0 && code < DetectPhase.unknown.index
+          ? DetectPhase.values[code]
+          : DetectPhase.unknown;
+
+  /// 進行中的階段(lifted..paused):韌體約每秒重送一次。
+  bool get inProgress => index >= lifted.index && index <= paused.index;
+}
+
+/// type 0x09:韌體偵測喝水/加水的進度(韌體 0.9.10 起),只給水杯頁的狀態列用。
+///
+/// 階段改變時送一次,進行中([DetectPhase.inProgress])約每秒再送一次。屬即時資料:
+/// App 不回 ACK、不寫入接收紀錄、不計入已接收筆數,只保留最新一筆。
+/// 刻意不繼承其他封包類別。
+class DetectPacket extends CupDataPacket {
+  const DetectPacket({
+    required this.phase,
+    required this.sawDrinking,
+    required this.referenceHalfPercent,
+    required this.currentHalfPercent,
+    required this.countdownSeconds,
+    required super.timestamp,
+  });
+
+  /// 倒數欄位的「沒有倒數」值。
+  static const int countdownNone = 63;
+
+  final DetectPhase phase;
+
+  /// 這次拿起時出現過「飲用中」姿態。
+  final bool sawDrinking;
+
+  /// 拿起前的基準水位,單位 0.5%,0..[DrinkEventPacket.maxHalfPercent]。
+  final int referenceHalfPercent;
+
+  /// 目前水位,單位 0.5%,0..[DrinkEventPacket.maxHalfPercent]。
+  final int currentHalfPercent;
+
+  /// 還要幾秒(0..62);韌體沒有倒數([countdownNone])時為 null。
+  final int? countdownSeconds;
+
+  /// 目前水位 − 基準水位(%,上升為正)。
+  double get deltaPercent => (currentHalfPercent - referenceHalfPercent) / 2;
+}
+
 /// 未知 message type:保留原始 value,不中斷資料流。
 class UnknownPacket extends CupDataPacket {
   const UnknownPacket({
@@ -335,6 +406,9 @@ class FirmwareVersion implements Comparable<FirmwareVersion> {
 
   /// 從這一版起喝水目標 …06 可以寫目標 0 = 清除。
   static const drinkGoalClear = FirmwareVersion(0, 9, 2);
+
+  /// 從這一版起韌體送偵測進度 DETECT(0x09)。
+  static const detectStatus = FirmwareVersion(0, 9, 10);
 
   final int major;
   final int minor;
@@ -370,6 +444,7 @@ class DeviceStatus {
     this.firmwareVersion,
     this.bleAddress,
     this.charging,
+    this.fullCupMl,
   });
 
   /// 電量 0..100 %;未知(韌體送 0xFF,例如沒接電池)時為 null。
@@ -386,7 +461,17 @@ class DeviceStatus {
   /// 充電中電量 % 會被墊高,拔掉後會掉回來(韌體說明)。
   final bool? charging;
 
+  /// 水杯用秤校正出來的滿杯容量(mL,Byte 11..12);0 = 沒有用秤校正過;
+  /// 舊韌體(長度 ≤ 11)沒有這個欄位,為 null。
+  final int? fullCupMl;
+
   bool get batteryKnown => batteryPercent != null;
+
+  /// 韌體是否會送偵測進度 DETECT(0x09;版本 ≥ 0.9.10)。
+  bool get firmwareSendsDetect {
+    final v = firmwareVersion;
+    return v != null && v >= FirmwareVersion.detectStatus;
+  }
 
   /// 韌體是否能清除喝水目標(…06 寫目標 0;版本 ≥ 0.9.2)。
   bool get firmwareCanClearDrinkGoal {

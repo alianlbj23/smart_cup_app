@@ -215,4 +215,16 @@ void main() {
     await rest(100);
     expect(await repo.eventsOnDay(day), isEmpty);
   });
+
+  test('App 偵測到的喝水(舊韌體)存好後也發「已記錄」通知', () async {
+    await connect(_cup);
+    await rest(200);
+    final liftAt = now;
+    await sip();
+    await rest(150);
+
+    final n = recorder.notices.value!;
+    expect((n.kind, n.ml, n.isReplay), (IntakeKind.drink, 50, false));
+    expect(n.eventAt, liftAt);
+  });
 }

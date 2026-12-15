@@ -695,4 +695,182 @@ void main() {
     expect(manager.state, CupConnectionState.idle);
     expect(await store.load(), isNull);
   });
+
+  group('DETECT(0x09):偵測進度', () {
+    DetectPacket detect(DetectPhase phase, {int? countdown}) => DetectPacket(
+          phase: phase,
+          sawDrinking: false,
+          referenceHalfPercent: 100,
+          currentHalfPercent: 120,
+          countdownSeconds: countdown,
+          timestamp: 1,
+        );
+
+    Future<void> connect() async {
+      ble.devicesInRange = [_cup];
+      await manager.init();
+      await manager.connectTo(_cup);
+      await settle();
+    }
+
+    test('只保留最新一筆:不 ACK、不進 log、不計數;超過 3 秒算過期', () async {
+      await connect();
+      final acks = ble.ackCount;
+      ble.pushPacket(detect(DetectPhase.lifted));
+      ble.pushPacket(detect(DetectPhase.settling, countdown: 4));
+      await settle();
+
+      expect(manager.latestDetect?.phase, DetectPhase.settling);
+      expect(manager.latestDetect?.countdownSeconds, 4);
+      expect(manager.latestDetectAt, isNotNull);
+      expect(ble.ackCount, acks);
+      expect(manager.receivedCount, 0);
+      expect(manager.log, isEmpty);
+
+      final at = manager.latestDetectAt!;
+      expect(manager.isDetectStale(at.add(const Duration(seconds: 3))), isFalse);
+      expect(manager.isDetectStale(at.add(const Duration(seconds: 4))), isTrue);
+    });
+
+    test('「沒有明顯變化」的時間留著(韌體接著送 idle);新的偵測開始就清掉', () async {
+      await connect();
+      ble.pushPacket(detect(DetectPhase.resultNone));
+      ble.pushPacket(detect(DetectPhase.idle));
+      await settle();
+      expect(manager.latestDetect?.phase, DetectPhase.idle);
+      expect(manager.latestDetectNoneAt, isNotNull);
+
+      ble.pushPacket(detect(DetectPhase.lifted));
+      await settle();
+      expect(manager.latestDetectNoneAt, isNull);
+    });
+
+    test('斷線(和即時姿態角一樣)清除', () async {
+      await connect();
+      ble.pushPacket(detect(DetectPhase.resultNone));
+      await settle();
+      expect(manager.latestDetect, isNotNull);
+
+      ble.dropLink();
+      await settle();
+      expect(manager.latestDetect, isNull);
+      expect(manager.latestDetectAt, isNull);
+      expect(manager.latestDetectNoneAt, isNull);
+    });
+
+    test('未連線時收到的不保留', () async {
+      ble.pushPacket(detect(DetectPhase.lifted));
+      await settle();
+      expect(manager.latestDetect, isNull);
+    });
+  });
+
+  group('連線中定期對時', () {
+    late DateTime now;
+
+    Future<void> connect() async {
+      manager.dispose();
+      now = DateTime(2026, 12, 15, 8);
+      manager = CupConnectionManager(ble: ble, store: store, clock: () => now);
+      ble.devicesInRange = [_cup];
+      await manager.init();
+      await manager.connectTo(_cup);
+      await settle();
+      expect(manager.state, CupConnectionState.ready);
+    }
+
+    int unix(DateTime t) => t.millisecondsSinceEpoch ~/ 1000;
+    const water = WaterPacket(fill25: 0, level: 0, timestamp: 1);
+    StatePacket state(CupActivity a) =>
+        StatePacket(activity: a, secondsInState: 0, timestamp: 1);
+
+    test('連上時寫一次;之後每小時(收到封包時檢查)再寫一次', () async {
+      await connect();
+      expect(ble.timeSyncs, [unix(now)]);
+
+      now = now.add(const Duration(minutes: 59));
+      ble.pushPacket(water);
+      await settle();
+      expect(ble.timeSyncs, hasLength(1), reason: '還不到一小時');
+
+      now = now.add(const Duration(minutes: 1));
+      ble.pushPacket(water);
+      await settle();
+      expect(ble.timeSyncs, [unix(DateTime(2026, 12, 15, 8)), unix(now)]);
+
+      // 休眠中只有 STATE keepalive,一樣會檢查。
+      now = now.add(const Duration(hours: 1, seconds: 10));
+      ble.pushPacket(state(CupActivity.dozing));
+      await settle();
+      expect(ble.timeSyncs.last, unix(now));
+      expect(ble.timeSyncs, hasLength(3));
+    });
+
+    test('喚醒(STATE 活動中)時對時,但距離上一次至少 5 分鐘', () async {
+      await connect();
+      // 連上時韌體補送的 STATE:剛對過時,不再寫。
+      ble.pushPacket(state(CupActivity.active));
+      await settle();
+      expect(ble.timeSyncs, hasLength(1));
+
+      now = now.add(const Duration(minutes: 10));
+      ble.pushPacket(state(CupActivity.dozing));
+      await settle();
+      expect(ble.timeSyncs, hasLength(1), reason: '進入休眠不對時');
+
+      ble.pushPacket(state(CupActivity.active));
+      await settle();
+      expect(ble.timeSyncs, [unix(DateTime(2026, 12, 15, 8)), unix(now)]);
+
+      // 4 分鐘後又睡又醒:節流,不寫。
+      now = now.add(const Duration(minutes: 4));
+      ble.pushPacket(state(CupActivity.dozing));
+      ble.pushPacket(state(CupActivity.active));
+      await settle();
+      expect(ble.timeSyncs, hasLength(2));
+
+      now = now.add(const Duration(minutes: 1));
+      ble.pushPacket(state(CupActivity.dozing));
+      ble.pushPacket(state(CupActivity.active));
+      await settle();
+      expect(ble.timeSyncs, hasLength(3));
+    });
+
+    test('對時失敗只記 log,連線不受影響;下一次照樣再試', () async {
+      await connect();
+      ble.timeSyncError =
+          const BleException(BleErrorCode.operationFailed, 'write failed');
+      now = now.add(const Duration(hours: 1));
+      ble.pushPacket(water);
+      await settle();
+      expect(manager.state, CupConnectionState.ready);
+      expect(manager.latestWater, isNotNull);
+      expect(ble.timeSyncs, hasLength(1));
+
+      // 失敗也算一次(不會每筆封包都重試),一小時後再試。
+      ble.timeSyncError = null;
+      now = now.add(const Duration(minutes: 30));
+      ble.pushPacket(water);
+      await settle();
+      expect(ble.timeSyncs, hasLength(1));
+      now = now.add(const Duration(minutes: 30));
+      ble.pushPacket(water);
+      await settle();
+      expect(ble.timeSyncs, hasLength(2));
+    });
+
+    test('中斷連線後不再對時;重新連上時照常寫一次', () async {
+      await connect();
+      await manager.disconnect();
+      await settle();
+      now = now.add(const Duration(hours: 2));
+      ble.pushPacket(water);
+      await settle();
+      expect(ble.timeSyncs, hasLength(1));
+
+      await manager.connectTo(_cup);
+      await settle();
+      expect(ble.timeSyncs, [unix(DateTime(2026, 12, 15, 8)), unix(now)]);
+    });
+  });
 }

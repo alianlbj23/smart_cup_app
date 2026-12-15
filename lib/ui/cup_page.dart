@@ -1,20 +1,44 @@
 import 'package:flutter/material.dart';
 
+import '../data/intake_repository.dart' show IntakeRepository;
+import '../state/care_link_manager.dart';
 import '../state/cup_connection_manager.dart';
+import '../state/intake_recorder.dart';
 import 'battery_badge.dart';
 import 'cup_attitude.dart';
 import 'cup_link.dart';
 import 'cup_reading.dart';
+import 'detection_status.dart';
 import 'doze_banner.dart';
 import 'searching_indicator.dart';
 import 'theme.dart';
 
 /// 水杯裝置:目前連線、水量與姿態。App 一次連線一個水杯。
 class CupPage extends StatelessWidget {
-  const CupPage({super.key, required this.manager, required this.now});
+  const CupPage({
+    super.key,
+    required this.manager,
+    required this.now,
+    this.care,
+    this.notice,
+    this.capacityMl = IntakeRepository.defaultCupCapacityMl,
+    this.onOpenStats,
+  });
 
   final CupConnectionManager manager;
   final DateTime now;
+
+  /// 照護系統的連結:錯杯警告、配對清單標出已連結的水杯。
+  final CareLinkManager? care;
+
+  /// 最近一則「已記錄」通知(IntakeRecorder)。
+  final IntakeNotice? notice;
+
+  /// 目前水杯的容量,狀態列估算 mL 用。
+  final int capacityMl;
+
+  /// 點「已記錄」時切到飲水統計。
+  final VoidCallback? onOpenStats;
 
   /// 休眠橫幅出現/消失的淡入淡出時間。
   static const dozeTransition = Duration(milliseconds: 350);
@@ -24,11 +48,25 @@ class CupPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dozing = _ready && manager.isDozing(now);
+    final wrongCup = _ready && (care?.wrongCupConnected ?? false);
+    // 錯杯時不顯示「都會自動記錄」,改成醒目的警告。
+    final line = wrongCup
+        ? null
+        : detectionLineFor(
+            manager: manager,
+            now: now,
+            capacityMl: capacityMl,
+            notice: notice,
+          );
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         _connectionPanel(context, dozing: dozing),
         const SizedBox(height: 12),
+        if (wrongCup) ...[
+          _WrongCupWarning(care: care!),
+          const SizedBox(height: 12),
+        ],
         // 連線且休眠中:醒目的休眠橫幅,進入/離開時淡入淡出並展開/收合。
         AnimatedSwitcher(
           duration: dozeTransition,
@@ -55,7 +93,19 @@ class CupPage extends StatelessWidget {
               : const SizedBox(key: ValueKey('awake'), width: double.infinity),
         ),
         // 水位圖永遠顯示;未連線或資料過期時以灰色呈現(休眠中照常顯示)。
-        Panel(child: CupReading(manager: manager, now: now)),
+        // 下方一行偵測狀態(連線中才有):現在偵測到什麼、會不會記錄。
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              CupReading(manager: manager, now: now),
+              if (line != null) ...[
+                const SizedBox(height: 8),
+                DetectionStatusLine(line: line, onOpenStats: onOpenStats),
+              ],
+            ],
+          ),
+        ),
         const SizedBox(height: 12),
         // 姿態面板同樣永遠顯示;未連線或資料過期時以灰色呈現。
         Panel(child: CupAttitude(manager: manager, now: now)),
@@ -171,7 +221,7 @@ class CupPage extends StatelessWidget {
                 ),
               if (!busy)
                 FilledButton.tonalIcon(
-                  onPressed: () => showCupPairingDialog(context, m),
+                  onPressed: () => showCupPairingDialog(context, m, care: care),
                   icon: const Icon(Icons.bluetooth_searching, size: 18),
                   label: Text(remembered == null ? '配對水杯' : '配對其他水杯'),
                 ),
@@ -183,6 +233,60 @@ class CupPage extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 錯杯警告:已連結照護系統,連著的卻確定是另一個水杯(BLE 位址不同)。
+/// 這個水杯的喝水紀錄不會寫入(事件留在水杯裡)。
+class _WrongCupWarning extends StatelessWidget {
+  const _WrongCupWarning({required this.care});
+
+  final CareLinkManager care;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = care.linkedResidentDisplay ?? '已連結住民';
+    final cupName = care.link?.cupName ?? '';
+    return Material(
+      key: const ValueKey('wrong-cup-warning'),
+      color: const Color(0xFFFFF4EC),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AppColors.orange.withValues(alpha: 0.6)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.warning_amber_rounded,
+                color: AppColors.orange, size: 28),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '這不是 $name 的水杯:喝水紀錄不會寫入',
+                    style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.ink),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${cupName.isEmpty ? '' : '$name 的水杯是「$cupName」,請換回那個水杯。'}'
+                    '這個水杯的紀錄會留在水杯裡,不會算在 $name 身上;'
+                    '要改用這個水杯,請到「設定 → 照護系統」解除連結後重新連結。',
+                    style: mutedSmall,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

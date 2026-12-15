@@ -45,7 +45,12 @@ Future<void> main() async {
       api: careApi, link: care, repo: repo, cups: manager, store: careStore);
   // 連線時記錄喝水/加水:韌體 ≥ 0.3.0 由韌體送事件(0x07),舊韌體由 App 從水位與
   // 姿態偵測。要在 manager.init() 之前啟動,才接得到自動重連後的第一筆資料。
-  IntakeRecorder(manager: manager, repo: repo).start();
+  // 錯杯保護:已連結照護系統而連著的確定是別的水杯時,不寫入、不回 ACK。
+  final recorder = IntakeRecorder(
+    manager: manager,
+    repo: repo,
+    isWrongCup: () => care.wrongCupConnected,
+  )..start();
   // 喝水目標與杯子容量寫進水杯(…06,韌體 0.9.1 起),水杯用來決定要不要亮黃燈提醒。
   DrinkGoalSync(manager: manager, repo: repo).start();
   // 斷線紀錄(設定頁「連線紀錄」):原因、當時 App 在前景或背景、水杯是否休眠。
@@ -119,6 +124,7 @@ Future<void> main() async {
     careSync: careSync,
     disconnectLog: disconnectLog,
     updates: updates,
+    recorder: recorder,
   ));
 }
 
@@ -131,10 +137,12 @@ class SmartCupApp extends StatelessWidget {
     this.careSync,
     this.disconnectLog,
     this.updates,
+    this.recorder,
   });
 
   final CupConnectionManager manager;
   final IntakeRepository repo;
+  final IntakeRecorder? recorder;
   final CareLinkManager? care;
   final CareSync? careSync;
   final DisconnectLog? disconnectLog;
@@ -152,6 +160,7 @@ class SmartCupApp extends StatelessWidget {
         careSync: careSync,
         disconnectLog: disconnectLog,
         updates: updates,
+        recorder: recorder,
       ),
     );
   }

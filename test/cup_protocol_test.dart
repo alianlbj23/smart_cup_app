@@ -372,4 +372,122 @@ void main() {
     expect(const DeviceStatus(batteryPercent: 80).firmwareCanClearDrinkGoal,
         isFalse);
   });
+
+  group('DETECT(0x09,韌體 0.9.10 起)', () {
+    /// 組一個 DETECT 封包:各欄位照協定的位元位置擺好。
+    CupDataPacket detect({
+      required int phase,
+      bool sawDrinking = false,
+      int reference = 0,
+      int current = 0,
+      int countdown = 63,
+      int reserved = 0,
+      int timestamp = 1700000000,
+    }) {
+      final value = phase |
+          (sawDrinking ? 1 << 3 : 0) |
+          (reference << 4) |
+          (current << 12) |
+          (countdown << 20) |
+          (reserved << 26);
+      return CupProtocol.decodeData([
+        0x09,
+        value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF,
+        (value >> 24) & 0xFF,
+        timestamp & 0xFF, (timestamp >> 8) & 0xFF, (timestamp >> 16) & 0xFF,
+        (timestamp >> 24) & 0xFF,
+      ]);
+    }
+
+    test('解成獨立的 DetectPacket(不是其他封包的子類別),各欄位依位元位置', () {
+      final p = detect(
+          phase: 3, sawDrinking: true, reference: 100, current: 141, countdown: 7);
+      expect(p, isA<DetectPacket>());
+      expect(p, isNot(isA<WaterPacket>()));
+      expect(p, isNot(isA<DrinkEventPacket>()));
+      final d = p as DetectPacket;
+      expect(d.phase, DetectPhase.risePending);
+      expect(d.sawDrinking, isTrue);
+      expect(d.referenceHalfPercent, 100);
+      expect(d.currentHalfPercent, 141);
+      expect(d.deltaPercent, 20.5);
+      expect(d.countdownSeconds, 7);
+      expect(d.timestamp, 1700000000);
+    });
+
+    test('階段 0..6 對應協定;7 當成未知', () {
+      final phases = [
+        for (var code = 0; code < 8; code++)
+          (detect(phase: code) as DetectPacket).phase,
+      ];
+      expect(phases, [
+        DetectPhase.idle,
+        DetectPhase.lifted,
+        DetectPhase.settling,
+        DetectPhase.risePending,
+        DetectPhase.dropPending,
+        DetectPhase.paused,
+        DetectPhase.resultNone,
+        DetectPhase.unknown,
+      ]);
+      expect([for (final p in phases) p.inProgress],
+          [false, true, true, true, true, true, false, false]);
+    });
+
+    test('倒數 63 = 沒有倒數(null);0..62 照原值', () {
+      expect((detect(phase: 2) as DetectPacket).countdownSeconds, isNull);
+      expect(
+          (detect(phase: 2, countdown: 0) as DetectPacket).countdownSeconds, 0);
+      expect((detect(phase: 2, countdown: 62) as DetectPacket).countdownSeconds,
+          62);
+    });
+
+    test('水位超過 200(100%)夾在 200;保留位元不影響解析', () {
+      final d = detect(
+              phase: 4, reference: 255, current: 201, countdown: 5, reserved: 0x3F)
+          as DetectPacket;
+      expect((d.referenceHalfPercent, d.currentHalfPercent), (200, 200));
+      expect(d.phase, DetectPhase.dropPending);
+      expect(d.countdownSeconds, 5);
+      expect(d.sawDrinking, isFalse);
+    });
+
+    test('韌體 ≥ 0.9.10 才送 DETECT', () {
+      DeviceStatus at(int minor, int patch) =>
+          CupProtocol.decodeDeviceStatus([80, 0, minor, patch]);
+      expect(at(9, 9).firmwareSendsDetect, isFalse);
+      expect(at(9, 10).firmwareSendsDetect, isTrue);
+      expect(at(10, 0).firmwareSendsDetect, isTrue);
+      expect(const DeviceStatus(batteryPercent: 80).firmwareSendsDetect, isFalse);
+    });
+  });
+
+  group('Device Status:byte 11..12 滿杯容量(mL)', () {
+    List<int> status({int? fullMl}) => [
+          80, 0, 9, 10, // 電量、版本 0.9.10
+          0x58, 0xE6, 0xC5, 0x12, 0xE0, 0xCE, // BLE 位址
+          0x02, // 旗標:沒在充電
+          if (fullMl != null) ...[fullMl & 0xFF, fullMl >> 8],
+        ];
+
+    test('uint16 little-endian', () {
+      expect(CupProtocol.decodeDeviceStatus(status(fullMl: 280)).fullCupMl, 280);
+      expect(
+          CupProtocol.decodeDeviceStatus(status(fullMl: 0x1234)).fullCupMl, 0x1234);
+    });
+
+    test('0 = 沒有用秤校正過', () {
+      expect(CupProtocol.decodeDeviceStatus(status(fullMl: 0)).fullCupMl, 0);
+    });
+
+    test('舊韌體(長度 ≤ 11,或只多 1 byte)沒有這個欄位:null,其他欄位照常', () {
+      final old = CupProtocol.decodeDeviceStatus(status());
+      expect(old.fullCupMl, isNull);
+      expect(old.bleAddress, '58:E6:C5:12:E0:CE');
+      expect(old.charging, isFalse);
+      expect(CupProtocol.decodeDeviceStatus([...status(), 0x18]).fullCupMl,
+          isNull);
+      expect(CupProtocol.decodeDeviceStatus([80, 0, 9, 0]).fullCupMl, isNull);
+    });
+  });
 }

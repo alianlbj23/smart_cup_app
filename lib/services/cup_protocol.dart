@@ -50,6 +50,7 @@ class CupProtocol {
   static const int msgTypeState = 0x06;
   static const int msgTypeDrinkEvent = 0x07;
   static const int msgTypeWaterLive = 0x08;
+  static const int msgTypeDetect = 0x09;
 
   static const int ackReceivedOk = 0x01;
 
@@ -63,6 +64,9 @@ class CupProtocol {
 
   /// Byte 10 bit 0:充電中。
   static const int flagCharging = 0x01;
+
+  /// Device Status 帶 byte 11..12 滿杯容量(mL)時的長度。
+  static const int deviceStatusWithFullMlLength = 13;
 
   /// Byte 10 bit 1:bit 0 是可信的判斷;0 代表韌體判斷不出來(未知)。
   static const int flagChargingKnown = 0x02;
@@ -124,6 +128,9 @@ class CupProtocol {
   ///   bits 17..16 種類(0 喝水 / 1 加水),bit 18 saw_drinking,bit 19 too_long,
   ///   bit 20 time_unknown,bits 31..21 seq(11 bits)。timestamp = 事件開始時間
   /// - 0x08 WATER_LIVE:格式同 0x02,即時水位(只給水位圖,不等讀值穩定)
+  /// - 0x09 DETECT  :bits 2..0 階段、bit 3 saw_drinking、bits 11..4 基準水位、
+  ///   bits 19..12 目前水位(單位 0.5%)、bits 25..20 倒數秒數(63 = 沒有倒數),
+  ///   bits 31..26 保留(韌體 0.9.10 起)
   ///
   /// 長度不符時丟出 [FormatException];未知 type 回傳 [UnknownPacket]。
   static CupDataPacket decodeData(List<int> raw) {
@@ -187,6 +194,19 @@ class CupProtocol {
           seq: (value >> 21) & DrinkEventPacket.maxSeq,
           timestamp: timestamp,
         );
+      case msgTypeDetect:
+        final countdown = (value >> 20) & 0x3F;
+        return DetectPacket(
+          phase: DetectPhase.fromCode(value & 0x07),
+          sawDrinking: (value >> 3) & 1 == 1,
+          referenceHalfPercent:
+              ((value >> 4) & 0xFF).clamp(0, DrinkEventPacket.maxHalfPercent),
+          currentHalfPercent:
+              ((value >> 12) & 0xFF).clamp(0, DrinkEventPacket.maxHalfPercent),
+          countdownSeconds:
+              countdown == DetectPacket.countdownNone ? null : countdown,
+          timestamp: timestamp,
+        );
       default:
         return UnknownPacket(type: type, value: value, timestamp: timestamp);
     }
@@ -201,11 +221,13 @@ class CupProtocol {
   /// Byte 0 = 電量 %(uint8,[batteryUnknown] 代表未知),
   /// Byte 1-3 = 韌體版本 major、minor、patch,
   /// Byte 4-9 = 水杯的 BLE 位址(韌體 0.4.0 起;顯示順序,最高位元組在前),
-  /// Byte 10 = 旗標(bit 0 充電中、bit 1 bit 0 可信、其他保留)。
+  /// Byte 10 = 旗標(bit 0 充電中、bit 1 bit 0 可信、其他保留),
+  /// Byte 11-12 = 滿杯容量 mL(uint16 LE,水杯用秤校正的值;0 = 沒校正過)。
   ///
   /// 0..100 以外的電量值(含 0xFF)都視為未知,不會顯示成 255% 之類的數字。
   /// 長度不到 [deviceStatusWithAddressLength](舊韌體)時沒有 BLE 位址;
-  /// 不到 [deviceStatusWithFlagsLength] 或 bit 1 = 0 時充電狀態未知(null)。
+  /// 不到 [deviceStatusWithFlagsLength] 或 bit 1 = 0 時充電狀態未知(null);
+  /// 不到 [deviceStatusWithFullMlLength] 時沒有滿杯容量(null)。
   static DeviceStatus decodeDeviceStatus(List<int> raw) {
     if (raw.length < deviceStatusLength) {
       throw FormatException(
@@ -223,6 +245,9 @@ class CupProtocol {
           : null,
       charging: raw.length >= deviceStatusWithFlagsLength
           ? _charging(raw[deviceStatusWithFlagsLength - 1] & 0xFF)
+          : null,
+      fullCupMl: raw.length >= deviceStatusWithFullMlLength
+          ? (raw[11] & 0xFF) | ((raw[12] & 0xFF) << 8)
           : null,
     );
   }

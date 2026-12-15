@@ -19,6 +19,9 @@ class FakeBleService implements BleService {
   final List<String> connectCalls = [];
   final List<String?> scanCalls = [];
   final List<int> timeSyncs = [];
+
+  /// 設定後 writeTimeSync() 一律以此例外失敗(連線初始化那一次也會失敗)。
+  BleException? timeSyncError;
   int ackCount = 0;
 
   /// 已回覆的 DRINK_EVENT ACK(3 bytes)的 seq,依序。
@@ -107,6 +110,8 @@ class FakeBleService implements BleService {
   @override
   Future<void> writeTimeSync(int unixTimestamp) async {
     _requireConnected();
+    final error = timeSyncError;
+    if (error != null) throw error;
     timeSyncs.add(unixTimestamp);
   }
 

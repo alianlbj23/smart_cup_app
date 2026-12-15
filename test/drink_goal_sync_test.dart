@@ -7,6 +7,7 @@ import 'package:stut_food_intake_project/services/ble_service.dart';
 import 'package:stut_food_intake_project/services/device_store.dart';
 import 'package:stut_food_intake_project/state/cup_connection_manager.dart';
 import 'package:stut_food_intake_project/state/drink_goal_sync.dart';
+import 'package:stut_food_intake_project/state/intake_recorder.dart';
 
 import 'fakes/fake_ble_service.dart';
 
@@ -175,5 +176,35 @@ void main() {
     expect(ble.drinkGoalWrites, [
       [0x00, 0x00, 0x5E, 0x01]
     ]);
+  });
+
+  test('容量由水杯決定(Device Status 滿杯容量):寫進水杯的容量跟著改,不會來回一直寫',
+      () async {
+    ble.deviceStatus = const DeviceStatus(
+        batteryPercent: 80,
+        firmwareVersion: FirmwareVersion(0, 9, 10),
+        fullCupMl: 280);
+    final recorder = IntakeRecorder(manager: manager, repo: repo)..start();
+    addTearDown(recorder.dispose);
+    await connect();
+    await recorder.flush();
+    await settle();
+
+    // 1500 = DC 05、280 = 18 01
+    const goal1500cap280 = [0xDC, 0x05, 0x18, 0x01];
+    expect(ble.drinkGoalWrites.last, goal1500cap280);
+    final writes = ble.drinkGoalWrites.length;
+    expect(writes, lessThanOrEqualTo(2), reason: '最多先寫舊容量、再寫新容量');
+
+    // 水杯再 Notify 同樣的狀態(例如電量變了):不再寫容量,也不再寫 …06。
+    ble.pushStatus(const DeviceStatus(
+        batteryPercent: 79,
+        firmwareVersion: FirmwareVersion(0, 9, 10),
+        fullCupMl: 280));
+    await pumpEventQueue();
+    await recorder.flush();
+    await settle();
+    expect(ble.drinkGoalWrites, hasLength(writes));
+    expect((await repo.cup(_cup.deviceId))!.capacityMl, 280);
   });
 }

@@ -4,8 +4,39 @@ import 'package:flutter/foundation.dart';
 
 import '../data/intake_repository.dart';
 import '../services/ble_service.dart';
+import '../services/cup_protocol.dart';
 import 'cup_connection_manager.dart';
 import 'drink_detector.dart';
+
+/// 「已記錄」的通知(水杯頁狀態列顯示幾秒):連著的水杯送來的事件剛存進資料庫。
+///
+/// - 即時的事件([replayed] 為 0):一筆一則,「✓ 已記錄:喝水 80 mL」。
+/// - 重新連上後補傳、離線時發生的事件:合併成一則「已補上離線時的 N 筆紀錄」,
+///   [replayed] = N。
+class IntakeNotice {
+  const IntakeNotice({
+    required this.kind,
+    required this.ml,
+    required this.eventAt,
+    required this.postedAt,
+    this.replayed = 0,
+  });
+
+  /// 最近一筆的種類與 mL。
+  final IntakeKind kind;
+  final int ml;
+
+  /// 事件開始的時間;時間不可信(估計)時為 null,畫面不顯示時間。
+  final DateTime? eventAt;
+
+  /// 存好的時間(畫面從這時候起顯示幾秒)。
+  final DateTime postedAt;
+
+  /// 補傳合併的筆數;0 = 即時的一筆。
+  final int replayed;
+
+  bool get isReplay => replayed > 0;
+}
 
 /// 連線中自動記錄喝水/加水,寫入 [IntakeRepository]。事件來源依韌體版本二選一:
 ///
@@ -29,26 +60,53 @@ import 'drink_detector.dart';
 ///
 /// 兩種模式共通:連線 Ready 後呼叫 [IntakeRepository.ensureCup],以該杯容量換算 mL;
 /// 容量在設定中被修改時(repo 通知)會重新讀取。Device Status 帶 BLE 位址時記到
-/// `cups.bleAddress`(連結照護系統時當 `cup_hardware_id`)。
+/// `cups.bleAddress`(連結照護系統時當 `cup_hardware_id`);帶滿杯容量(水杯用秤
+/// 校正過)時,這個杯子的容量自動改成那個值(`cups.cupFullMl` 記下來源)。
+///
+/// **錯杯保護**:[isWrongCup] 回 true(已連結照護系統,連著的卻確定是別的水杯)時,
+/// 韌體事件不存也不回 ACK(留在那個水杯的 flash),App 也不自己偵測。
+///
+/// 連著的水杯送來的事件存好之後,[notices] 發一則「已記錄」給水杯頁顯示;
+/// 重複的(之前存過)不發。
 class IntakeRecorder {
   IntakeRecorder({
     required this.manager,
     required this.repo,
     DateTime Function()? clock,
     DrinkDetector? detector,
+    bool Function()? isWrongCup,
   })  : _clock = clock ?? DateTime.now,
+        _isWrongCup = isWrongCup ?? _never,
         detector = detector ??
             DrinkDetector(capacityMl: IntakeRepository.defaultCupCapacityMl);
 
   final CupConnectionManager manager;
   final IntakeRepository repo;
   final DateTime Function() _clock;
+  final bool Function() _isWrongCup;
+
+  static bool _never() => false;
+
+  /// 事件開始的時間比收到的時間早超過這麼多,視為補傳(離線時發生的)。
+  static const replayAfter = Duration(minutes: 2);
+
+  /// 補傳的通知在這段時間內合併成一則。
+  static const replayMergeWindow = Duration(seconds: 6);
+
+  final _notices = ValueNotifier<IntakeNotice?>(null);
+
+  /// 最近一則「已記錄」通知;畫面自己決定顯示多久(依 [IntakeNotice.postedAt])。
+  ValueListenable<IntakeNotice?> get notices => _notices;
+
+  /// 目前水杯的容量(mL),狀態列估算 mL 用。
+  int get capacityMl => _capacityMl;
 
   /// 使用中的偵測器(測試或除錯畫面可讀取狀態)。
   final DrinkDetector detector;
 
   StreamSubscription<CupDataPacket>? _sub;
   bool _started = false;
+  bool _disposed = false;
 
   /// 目前已 Ready 的水杯 id;未連線時為 null。
   String? _cupId;
@@ -67,6 +125,9 @@ class IntakeRecorder {
 
   /// 已經寫進資料庫的 BLE 位址(水杯 id → 位址),避免每次通知都寫一次。
   final Map<String, String> _savedBleAddress = {};
+
+  /// 已經處理過的滿杯容量(水杯 id → Device Status 的值),避免每次通知都寫一次。
+  final Map<String, int> _savedFullMl = {};
 
   /// 韌體事件依序處理(一筆存好、回完 ACK 才處理下一筆)。
   Future<void> _firmwareQueue = Future.value();
@@ -92,7 +153,7 @@ class IntakeRecorder {
 
   /// 開始監聽連線與封包。重複呼叫無效。
   void start() {
-    if (_started) return;
+    if (_started || _disposed) return;
     _started = true;
     manager.addListener(_onManagerChanged);
     repo.addListener(_onRepoChanged);
@@ -105,6 +166,9 @@ class IntakeRecorder {
   Future<void> flush() => Future.wait([..._pending]);
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _notices.dispose();
     if (!_started) return;
     _started = false;
     manager.removeListener(_onManagerChanged);
@@ -136,6 +200,7 @@ class IntakeRecorder {
     if (id == null) return;
     _syncFirmwareMode();
     _saveBleAddress(id);
+    _saveFullCupMl(id);
   }
 
   /// 剛變成「由韌體偵測」時重設 App 的偵測器,進行到一半的過程不會再產生事件。
@@ -158,6 +223,38 @@ class IntakeRecorder {
     }).catchError((Object e) {
       // 沒寫成功:下次通知再試。
       _savedBleAddress.remove(id);
+      throw e;
+    }));
+  }
+
+  /// Device Status 帶滿杯容量(韌體用秤校正過,> 0):這個杯子的容量自動改成它,
+  /// 設定頁顯示「由水杯的校正值決定」、不能改。明確回報 0(沒校正過):解除鎖定,
+  /// 容量維持原本的值、可以再手動修改。沒有這個欄位(舊韌體)不動。
+  /// 超出水杯接受的範圍(50..3000 mL)不採用,只記 log。
+  void _saveFullCupMl(String id) {
+    final fullMl = manager.deviceStatus?.fullCupMl;
+    if (fullMl == null || _savedFullMl[id] == fullMl) return;
+    _savedFullMl[id] = fullMl;
+    if (fullMl > 0 &&
+        (fullMl < CupProtocol.cupCapacityMinMl ||
+            fullMl > CupProtocol.cupCapacityMaxMl)) {
+      debugPrint('[IntakeRecorder] 水杯回報的滿杯容量 $fullMl mL 不合理,不採用');
+      return;
+    }
+    _track(_enqueue(() async {
+      final cup = await repo.cup(id);
+      if (cup == null) return;
+      if (fullMl > 0) {
+        if (cup.capacityMl != fullMl || cup.cupFullMl != fullMl) {
+          await repo.setCupCapacityFromCup(id, fullMl);
+        }
+        if (_cupId == id) _setCapacity(fullMl);
+      } else if (cup.cupFullMl != null) {
+        await repo.setCupCapacityFromCup(id, null);
+      }
+    }).catchError((Object e) {
+      // 沒寫成功:下次通知再試。
+      _savedFullMl.remove(id);
       throw e;
     }));
   }
@@ -199,6 +296,8 @@ class IntakeRecorder {
     }
     // 由韌體偵測時 App 不再自己判斷,否則同一次喝水會記兩筆。
     if (id == null || firmwareDetects) return;
+    // 錯杯:這個水杯的喝水不算在已連結的住民身上,App 也不偵測。
+    if (_isWrongCup()) return;
     final at = _clock();
     final event = switch (packet) {
       WaterPacket() => detector.onWater(packet.fillFraction, at),
@@ -222,6 +321,12 @@ class IntakeRecorder {
     DrinkEventPacket p,
     DateTime receivedAt,
   ) async {
+    if (_isWrongCup()) {
+      // 錯杯:不存、不回 ACK,事件留在這個水杯的 flash,等它連上正確的手機/住民再送。
+      debugPrint('[IntakeRecorder] 連著的不是已連結住民的水杯:DRINK_EVENT '
+          'seq ${p.seq} 不寫入、不回 ACK');
+      return;
+    }
     final kind = switch (p.kind) {
       FirmwareEventKind.drink => IntakeKind.drink,
       FirmwareEventKind.refill => IntakeKind.refill,
@@ -254,8 +359,39 @@ class IntakeRecorder {
     );
     if (!result.created) {
       debugPrint('[IntakeRecorder] DRINK_EVENT seq ${p.seq} 已經存過,只回 ACK');
+    } else {
+      _post(
+        kind: kind,
+        ml: result.event.ml,
+        eventAt: timeTrusted ? p.time : null,
+        replay: !timeTrusted ||
+            receivedAt.difference(p.time) > replayAfter,
+      );
     }
     await manager.ackDrinkEvent(p);
+  }
+
+  /// 發一則「已記錄」通知。補傳的事件在 [replayMergeWindow] 內合併成一則。
+  void _post({
+    required IntakeKind kind,
+    required int ml,
+    required DateTime? eventAt,
+    required bool replay,
+  }) {
+    if (!_started) return;
+    final now = _clock();
+    final last = _notices.value;
+    final merging = replay &&
+        last != null &&
+        last.isReplay &&
+        now.difference(last.postedAt) < replayMergeWindow;
+    _notices.value = IntakeNotice(
+      kind: kind,
+      ml: ml,
+      eventAt: eventAt,
+      postedAt: now,
+      replayed: replay ? (merging ? last.replayed + 1 : 1) : 0,
+    );
   }
 
   Future<void> _save(String cupId, DetectedIntake e) async {
@@ -271,6 +407,10 @@ class IntakeRecorder {
       source: IntakeSource.appAuto,
       status: e.status,
     );
+    // 舊韌體由 App 偵測:正常的那幾筆一樣顯示「已記錄」(待確認的不算「已記錄」)。
+    if (e.status == IntakeStatus.ok) {
+      _post(kind: e.kind, ml: e.ml, eventAt: e.startedAt, replay: false);
+    }
   }
 
   void _track(Future<void> f) {

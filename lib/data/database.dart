@@ -39,6 +39,19 @@ enum IntakeStatus {
   deleted,
 }
 
+/// 「加水時有喝的動作」提示的處理結果(只存在本機,不上傳照護系統)。
+///
+/// 韌體送來的加水事件如果拿起時出現過「飲用中」姿態(`saw_drinking`),統計頁會提示
+/// 可能有喝水沒記到;使用者處理過就不再提示。加水事件本身(種類、狀態、mL)不變:
+/// 照護系統的合約是加水一律不計入。
+enum RefillDrinkHint {
+  /// 使用者按「沒有喝」。
+  dismissed,
+
+  /// 使用者按「補記喝水」並存了一筆手動喝水。
+  recorded,
+}
+
 /// 水杯。
 @DataClassName('CupRow')
 class Cups extends Table {
@@ -58,6 +71,12 @@ class Cups extends Table {
   /// 水杯自己回報的 BLE 位址(Device Status,韌體 0.4.0 起),例如 `58:E6:C5:12:E0:CE`。
   /// 連結照護系統時當作 `cup_hardware_id`;舊韌體為 null,改用 [id]。
   TextColumn get bleAddress => text().nullable()();
+
+  // ---- schema 4 新增 ----
+
+  /// 水杯自己回報的滿杯容量(mL,Device Status byte 11..12,用秤校正過的值)。
+  /// 有值時 [capacityMl] 就是這個值,設定頁不能修改;null = 水杯沒回報或沒校正過。
+  IntColumn get cupFullMl => integer().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -157,6 +176,12 @@ class IntakeEvents extends Table {
   /// 不能算到他頭上);從備份檔匯入的紀錄也是。
   BoolColumn get syncExcluded => boolean().nullable()();
 
+  // ---- schema 4 新增 ----
+
+  /// 「加水時有喝的動作」提示處理過了沒(只存在本機):null = 還沒處理。
+  /// 改這個欄位不動 [updatedAtMs]、不動同步狀態,不會重新上傳照護系統。
+  TextColumn get refillHint => textEnum<RefillDrinkHint>().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 
@@ -177,8 +202,10 @@ class AppDatabase extends _$AppDatabase {
   ///    水杯的 BLE 位址。
   /// 3:只改資料、不改資料表。容量還是舊預設值 350 mL 的水杯改成 276 mL
   ///    (目前使用的水杯:直徑 80 mm、高 55 mm)。過去的紀錄不重算。
+  /// 4:水杯回報的滿杯容量(`cups.cup_full_ml`)、加水提示的處理結果
+  ///    (`intake_events.refill_hint`,只存在本機)。
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -209,6 +236,10 @@ class AppDatabase extends _$AppDatabase {
               'WHERE capacity_ml = 350',
               [DateTime.now().millisecondsSinceEpoch],
             );
+          }
+          if (from < 4) {
+            await m.addColumn(cups, cups.cupFullMl);
+            await m.addColumn(intakeEvents, intakeEvents.refillHint);
           }
         },
         beforeOpen: (details) async {

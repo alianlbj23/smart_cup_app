@@ -726,4 +726,120 @@ void main() {
     expect(const ['android', 'ios', 'linux', 'windows', 'macos', 'web'],
         contains(carePlatformName()));
   });
+
+  group('錯杯判斷 isWrongCup', () {
+    bool wrong({
+      String linkedHw = '58:E6:C5:12:E0:CE',
+      String linkedLocal = 'AA:BB',
+      String? hw = '58:E6:C5:12:00:01',
+      String? local = 'CC:DD',
+    }) =>
+        isWrongCup(
+          linkedHardwareId: linkedHw,
+          linkedLocalId: linkedLocal,
+          connectedHardwareId: hw,
+          connectedLocalId: local,
+        );
+
+    test('兩邊的 BLE 位址都知道而且不同 → 錯杯', () {
+      expect(wrong(), isTrue);
+    });
+
+    test('位址相同(大小寫不同也算)→ 不是錯杯', () {
+      expect(wrong(hw: '58:e6:c5:12:e0:ce'), isFalse);
+    });
+
+    test('連著的水杯位址不知道(舊韌體、還沒讀到 Device Status)→ 照舊', () {
+      expect(wrong(hw: null), isFalse);
+    });
+
+    test('連結時存的是 iOS/macOS 的 UUID(舊韌體):比不出來 → 照舊', () {
+      expect(wrong(linkedHw: '8D3F2C1A-0B7E-4C2D-9A55-1F2E3D4C5B6A'), isFalse);
+    });
+
+    test('同一台手機看到的同一個裝置(平台 id 相同)一定是同一個水杯', () {
+      expect(wrong(local: 'AA:BB'), isFalse);
+    });
+
+    test('沒有連線中的水杯 → 不是錯杯', () {
+      expect(wrong(local: null), isFalse);
+    });
+  });
+
+  group('已連結時的錯杯狀態', () {
+    const other =
+        BleDeviceInfo(deviceId: 'CC:DD', deviceName: 'SmartCup-0001', rssi: -40);
+    final linkedPrefs = <String, Object>{
+      'care_server_url': FakeCareServer.base,
+      'care_link_v1': jsonEncode({
+        'token': FakeCareServer.token,
+        'linkId': 7,
+        'resident': {'id': 12, 'label': '101-1', 'name_masked': '王○明'},
+        'dailyGoalMl': 1500,
+        'goalEffectiveFrom': '2026-11-25',
+        'linkedAtMs': 1,
+        'serverUrl': FakeCareServer.base,
+        'cupLocalId': 'AA:BB',
+        'cupHardwareId': '58:E6:C5:12:E0:CE',
+        'cupName': 'SmartCup-E0CE',
+      }),
+    };
+
+    Future<void> connect(WidgetTester t, BleDeviceInfo cup) async {
+      ble.devicesInRange = [_cup, other];
+      unawaited(cups.connectTo(cup));
+      for (var i = 0; i < 10 && cups.state != CupConnectionState.ready; i++) {
+        await t.pump(const Duration(milliseconds: 1));
+      }
+      expect(cups.state, CupConnectionState.ready);
+    }
+
+    appTest('連著別的水杯(位址不同)→ wrongCupConnected,並通知畫面', (t) async {
+      expect(care.linkedResidentDisplay, '101-1 王○明');
+      var notified = 0;
+      care.addListener(() => notified++);
+      ble.deviceStatus = const DeviceStatus(
+          batteryPercent: 80,
+          firmwareVersion: FirmwareVersion(0, 9, 10),
+          bleAddress: '58:E6:C5:12:00:01');
+      await connect(t, other);
+      expect(care.wrongCupConnected, isTrue);
+      expect(care.otherCupConnected, isTrue);
+      expect(notified, greaterThan(0));
+    }, pairCup: false, prefs: linkedPrefs);
+
+    appTest('位址晚一點才由 Notify 送來:那時才判斷成錯杯', (t) async {
+      await connect(t, other);
+      expect(care.wrongCupConnected, isFalse, reason: '位址不知道:照舊');
+      var notified = 0;
+      care.addListener(() => notified++);
+      ble.pushStatus(const DeviceStatus(
+          batteryPercent: 80, bleAddress: '58:E6:C5:12:00:01'));
+      await t.pump();
+      expect(care.wrongCupConnected, isTrue);
+      expect(notified, 1);
+    }, pairCup: false, prefs: linkedPrefs);
+
+    appTest('連著的就是已連結的水杯 → 不是錯杯', (t) async {
+      ble.deviceStatus = const DeviceStatus(
+          batteryPercent: 80, bleAddress: '58:E6:C5:12:E0:CE');
+      await connect(t, _cup);
+      expect(care.wrongCupConnected, isFalse);
+    }, pairCup: false, prefs: linkedPrefs);
+
+    appTest('配對清單:平台 id 或 BLE 位址和連結時一樣的就是已連結的水杯', (t) async {
+      expect(care.isLinkedCup('AA:BB'), isTrue);
+      expect(care.isLinkedCup('58:e6:c5:12:e0:ce'), isTrue);
+      expect(care.isLinkedCup('CC:DD'), isFalse);
+    }, pairCup: false, prefs: linkedPrefs);
+
+    appTest('尚未連結:不判斷錯杯', (t) async {
+      ble.deviceStatus = const DeviceStatus(
+          batteryPercent: 80, bleAddress: '58:E6:C5:12:00:01');
+      await connect(t, other);
+      expect(care.wrongCupConnected, isFalse);
+      expect(care.isLinkedCup('AA:BB'), isFalse);
+      expect(care.linkedResidentDisplay, isNull);
+    }, pairCup: false);
+  });
 }
