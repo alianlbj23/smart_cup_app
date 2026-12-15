@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../services/ble_service.dart';
 import '../services/device_store.dart';
+import 'display_filters.dart';
 
 /// UI 顯示用的連線狀態(規格書 §5)。
 enum CupConnectionState {
@@ -142,6 +143,9 @@ class CupConnectionManager extends ChangeNotifier {
   DateTime? _latestPoseAt;
   AttitudePacket? _latestAttitude;
   DateTime? _latestAttitudeAt;
+  DateTime? _latestLiveWaterAt;
+  final _waterDisplay = WaterDisplayFilter();
+  final _attitudeDisplay = AttitudeDisplayFilter();
   StatePacket? _latestState;
   DateTime? _latestStateAt;
 
@@ -185,6 +189,14 @@ class CupConnectionManager extends ChangeNotifier {
   /// 收到 [latestWater] 的手機時間。
   DateTime? get latestWaterAt => _latestWaterAt;
 
+  /// 水位圖要顯示的水位比例 0..1:穩定水位換值就對齊,即時水位(WATER_LIVE,
+  /// 韌體 0.9.9 起)變化夠大才跟上,杯子放著不動時不抖。見 [WaterDisplayFilter]。
+  /// 尚未收到水位或已換杯時為 null。
+  double? get displayedWaterFraction => _waterDisplay.fraction;
+
+  /// 最近一次收到即時水位(WATER_LIVE)的手機時間;舊韌體不送,為 null。
+  DateTime? get latestLiveWaterAt => _latestLiveWaterAt;
+
   /// 最近一筆姿態分類(POSE);尚未收到或已換杯時為 null。
   PosePacket? get latestPose => _latestPose;
   DateTime? get latestPoseAt => _latestPoseAt;
@@ -194,6 +206,11 @@ class CupConnectionManager extends ChangeNotifier {
 
   /// 收到 [latestAttitude] 的手機時間。
   DateTime? get latestAttitudeAt => _latestAttitudeAt;
+
+  /// 姿態面板要顯示的姿態角:pitch 或 roll 變化 ≥ 3° 才換,放在桌上的小幅雜訊
+  /// 不顯示。見 [AttitudeDisplayFilter]。和 [latestAttitude] 同時清除。
+  AttitudePacket? get displayedAttitude =>
+      _latestAttitude == null ? null : _attitudeDisplay.attitude;
 
   /// 最近一筆水杯活動狀態(STATE);尚未收到、已斷線或已換杯時為 null。
   StatePacket? get latestState => _latestState;
@@ -515,11 +532,19 @@ class CupConnectionManager extends ChangeNotifier {
         // 即時資料(約每秒 5 次):只保留最新值,不計數、不記錄、不回 ACK。
         _latestAttitude = packet;
         _latestAttitudeAt = now;
+        _attitudeDisplay.onAttitude(packet);
+        notifyListeners();
+        return;
+      case WaterLivePacket():
+        // 即時水位(約每秒 5 次,只給水位圖):和 ATTITUDE 一樣不計數、不記錄、不回 ACK。
+        _latestLiveWaterAt = now;
+        _waterDisplay.onLive(packet.fillFraction);
         notifyListeners();
         return;
       case WaterPacket():
         _latestWater = packet;
         _latestWaterAt = now;
+        _waterDisplay.onStable(packet.fillFraction);
       case PosePacket():
         _latestPose = packet;
         _latestPoseAt = now;
@@ -628,6 +653,8 @@ class CupConnectionManager extends ChangeNotifier {
   void _clearReadings() {
     _latestWater = null;
     _latestWaterAt = null;
+    _latestLiveWaterAt = null;
+    _waterDisplay.reset();
     _latestPose = null;
     _latestPoseAt = null;
     _clearAttitude();
@@ -637,6 +664,7 @@ class CupConnectionManager extends ChangeNotifier {
   void _clearAttitude() {
     _latestAttitude = null;
     _latestAttitudeAt = null;
+    _attitudeDisplay.reset();
   }
 
   void _clearState() {

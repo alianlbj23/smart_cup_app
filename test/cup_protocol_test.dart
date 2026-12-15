@@ -22,6 +22,18 @@ void main() {
       expect(p.timestamp, 0xFFFFFFFF);
     });
 
+    test('WATER_LIVE(0x08):格式同 WATER,解成獨立的 WaterLivePacket', () {
+      final p = CupProtocol.decodeData(
+          [0x08, 0x00, 0x00, 0x80, 0x0C, 0x10, 0x00, 0x00, 0x00]);
+      expect(p, isA<WaterLivePacket>());
+      expect(p, isNot(isA<WaterPacket>()));
+      final live = p as WaterLivePacket;
+      expect(live.fill25, 0x0800000);
+      expect(live.fillPercent, closeTo(25.0, 0.0001));
+      expect(live.level, 6);
+      expect(live.timestamp, 16);
+    });
+
     test('WATER:拆出 25-bit 水量與刻度', () {
       // fill25 = 0x0800000 (2^23,約 25 %),level 6 -> value = (6 << 25) | 0x0800000
       // = 0x0C800000 -> LE bytes 00 00 80 0C;timestamp 16

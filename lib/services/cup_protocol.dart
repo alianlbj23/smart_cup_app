@@ -49,6 +49,7 @@ class CupProtocol {
   static const int msgTypeAttitude = 0x05;
   static const int msgTypeState = 0x06;
   static const int msgTypeDrinkEvent = 0x07;
+  static const int msgTypeWaterLive = 0x08;
 
   static const int ackReceivedOk = 0x01;
 
@@ -122,6 +123,7 @@ class CupProtocol {
   /// - 0x07 DRINK_EVENT:bits 7..0 水位 A、bits 15..8 水位 B(單位 0.5%,0..200),
   ///   bits 17..16 種類(0 喝水 / 1 加水),bit 18 saw_drinking,bit 19 too_long,
   ///   bit 20 time_unknown,bits 31..21 seq(11 bits)。timestamp = 事件開始時間
+  /// - 0x08 WATER_LIVE:格式同 0x02,即時水位(只給水位圖,不等讀值穩定)
   ///
   /// 長度不符時丟出 [FormatException];未知 type 回傳 [UnknownPacket]。
   static CupDataPacket decodeData(List<int> raw) {
@@ -139,6 +141,13 @@ class CupProtocol {
         return DummyDataPacket(value: value, timestamp: timestamp);
       case msgTypeWater:
         return WaterPacket(
+          fill25: value & WaterPacket.fill25Max,
+          level: ((value >> WaterPacket.fill25Bits) & 0x0F)
+              .clamp(0, WaterPacket.maxLevel),
+          timestamp: timestamp,
+        );
+      case msgTypeWaterLive:
+        return WaterLivePacket(
           fill25: value & WaterPacket.fill25Max,
           level: ((value >> WaterPacket.fill25Bits) & 0x0F)
               .clamp(0, WaterPacket.maxLevel),

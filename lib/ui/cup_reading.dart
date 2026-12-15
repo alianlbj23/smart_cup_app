@@ -4,8 +4,10 @@ import '../services/ble_service.dart';
 import '../state/cup_connection_manager.dart';
 import 'theme.dart';
 
-/// 水杯目前水量(連續水位圖 + 數值)。資料直接取自韌體,不做換算。
+/// 水杯目前水量(連續水位圖 + 整數百分比)。資料直接取自韌體,不做換算。
 ///
+/// 顯示的是 [CupConnectionManager.displayedWaterFraction]:倒水、喝完放下時很快跟上
+/// (韌體 0.9.9 起的即時水位),放著不動時不抖。
 /// 姿態顯示在另一個面板(`cup_attitude.dart`)。
 class CupReading extends StatelessWidget {
   const CupReading({super.key, required this.manager, required this.now});
@@ -22,11 +24,12 @@ class CupReading extends StatelessWidget {
     final stale = !connected || manager.isWaterStale(now);
     final color = water == null || stale ? AppColors.muted : AppColors.teal;
     final updatedAt = manager.latestWaterAt;
+    final fraction = manager.displayedWaterFraction ?? water?.fillFraction;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        CupGauge(fraction: water?.fillFraction ?? 0, color: color),
+        CupGauge(fraction: fraction ?? 0, color: color),
         const SizedBox(width: 16),
         Expanded(
           child: Column(
@@ -42,9 +45,7 @@ class CupReading extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        water == null
-                            ? '--'
-                            : water.fillPercent.toStringAsFixed(4),
+                        fraction == null ? '--' : formatWaterPercent(fraction),
                         style: TextStyle(
                             fontSize: 32,
                             fontWeight: FontWeight.w700,
@@ -138,11 +139,17 @@ class CupGauge extends StatelessWidget {
   }
 }
 
+/// 水位圖旁邊的數字:整數百分比(小數點會讓數字一直跳,對使用者沒有意義)。
+String formatWaterPercent(double fraction) =>
+    '${(fraction.clamp(0.0, 1.0) * 100).round()}';
+
 /// 接收紀錄一行的文字。
 String describePacket(CupDataPacket p) => switch (p) {
       WaterPacket() =>
         '水量 ${p.fillPercent.toStringAsFixed(4)}% · 刻度 ${p.level} · '
             'fill25 ${p.fill25}',
+      // 即時資料不會寫入接收紀錄,此處僅為 switch 完整性。
+      WaterLivePacket() => '即時水量 ${p.fillPercent.toStringAsFixed(1)}%',
       RawPacket() => '原始值 ${p.count}',
       PosePacket() =>
         '姿態 ${p.pose.label} · ${p.tiltDegrees.toStringAsFixed(1)}°'

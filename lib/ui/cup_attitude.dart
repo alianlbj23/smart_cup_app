@@ -27,7 +27,8 @@ class CupAttitude extends StatelessWidget {
   Widget build(BuildContext context) {
     final connected = manager.state == CupConnectionState.ready;
     final dozing = connected && manager.isDozing(now);
-    final attitude = manager.latestAttitude;
+    // 畫面用過濾後的姿態角:大動作馬上跟上,放在桌上的小幅雜訊不顯示。
+    final attitude = manager.displayedAttitude;
     final attitudeStale = !connected || manager.isAttitudeStale(now);
     final color = dozing
         ? AppColors.nightMuted
@@ -84,7 +85,8 @@ class CupAttitude extends StatelessWidget {
               '側視',
               CupTiltView(
                 angleDegrees: attitude == null ? 0 : cupSideAngle(attitude),
-                fillFraction: water?.fillFraction ?? 0,
+                fillFraction:
+                    manager.displayedWaterFraction ?? water?.fillFraction ?? 0,
                 outlineColor: color == AppColors.teal ? AppColors.ink : color,
                 waterColor: waterColor,
               ),
@@ -128,7 +130,7 @@ class CupAttitude extends StatelessWidget {
         Text(
           attitude == null
               ? '傾斜 --'
-              : '傾斜 ${attitude.tiltDegrees.toStringAsFixed(1)}°',
+              : '傾斜 ${attitude.tiltDegrees.round()}°',
           style: TextStyle(
             fontSize: 28,
             fontWeight: FontWeight.w700,
@@ -186,8 +188,11 @@ class CupAttitude extends StatelessWidget {
     );
   }
 
-  static String _signed(double deg) =>
-      '${deg > 0 ? '+' : ''}${deg.toStringAsFixed(1)}°';
+  /// 整數角度(小數點只會讓數字一直跳);四捨五入成 0 時不帶正負號。
+  static String _signed(double deg) {
+    final d = deg.round();
+    return '${d > 0 ? '+' : ''}$d°';
+  }
 
   static Color _poseColor(CupPose pose) => switch (pose) {
     CupPose.upright || CupPose.drinking => AppColors.teal,

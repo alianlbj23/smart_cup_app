@@ -87,6 +87,32 @@ class WaterPacket extends CupDataPacket {
   double get fillPercent => fillFraction * 100;
 }
 
+/// type 0x08:即時水位(韌體 0.9.9 起),只給水位圖顯示用,約每 200 ms 一筆。
+///
+/// 格式和 [WaterPacket] 相同,但韌體不等讀值穩定:杯子直立時(含倒水、手扶著)就送,
+/// 傾斜、飲用中、倒下、休眠中不送。韌體有遲滯(變化約 1.8% 以上才換值,穩定後
+/// 對齊穩定水位),靜置時數值不會抖。屬即時資料:App 不回 ACK、不寫入接收紀錄,
+/// 也不拿來偵測喝水或記錄。刻意不繼承 [WaterPacket],免得被當成穩定水位處理。
+class WaterLivePacket extends CupDataPacket {
+  const WaterLivePacket({
+    required this.fill25,
+    required this.level,
+    required super.timestamp,
+  });
+
+  /// 水量,25-bit 分數:0(空杯)..[WaterPacket.fill25Max](滿杯)。
+  final int fill25;
+
+  /// 粗刻度 0..10。
+  final int level;
+
+  /// 水量比例 0.0..1.0。
+  double get fillFraction => fill25 / WaterPacket.fill25Max;
+
+  /// 水量百分比 0.0..100.0。
+  double get fillPercent => fillFraction * 100;
+}
+
 /// type 0x03:濾波後的電容原始計數,僅供除錯與校正。
 class RawPacket extends CupDataPacket {
   const RawPacket({required this.count, required super.timestamp});

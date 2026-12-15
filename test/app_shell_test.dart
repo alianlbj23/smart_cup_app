@@ -117,7 +117,17 @@ void main() {
         fill25: WaterPacket.fill25Max, level: 10, timestamp: 1));
     await tester.pumpAndSettle();
 
-    expect(find.text('100.0000'), findsOneWidget);
+    expect(find.text('100'), findsOneWidget);
+
+    // 即時水位(韌體 0.9.9):倒掉一些馬上看到;放著不動的小抖動不改變數字。
+    ble.pushPacket(WaterLivePacket(
+        fill25: (0.62 * WaterPacket.fill25Max).round(), level: 6, timestamp: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('62'), findsOneWidget);
+    ble.pushPacket(WaterLivePacket(
+        fill25: (0.627 * WaterPacket.fill25Max).round(), level: 6, timestamp: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('62'), findsOneWidget);
     // 接收紀錄只留在 manager 裡,畫面上不顯示。
     expect(manager.receivedCount, 1);
     expect(find.text('水杯資料接收紀錄'), findsNothing);
@@ -194,8 +204,18 @@ void main() {
         pitchDeciDegrees: 0, rollDeciDegrees: -300, timestamp: 1));
     await tester.pumpAndSettle();
 
-    expect(find.text('傾斜 30.0°'), findsOneWidget);
-    expect(find.text('pitch 0.0° · roll -30.0°'), findsOneWidget);
+    expect(find.text('傾斜 30°'), findsOneWidget);
+    expect(find.text('pitch 0° · roll -30°'), findsOneWidget);
+
+    // 小幅抖動(< 3°)不改變顯示;大動作馬上跟上。
+    ble.pushPacket(const AttitudePacket(
+        pitchDeciDegrees: 12, rollDeciDegrees: -315, timestamp: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('pitch 0° · roll -30°'), findsOneWidget);
+    ble.pushPacket(const AttitudePacket(
+        pitchDeciDegrees: 0, rollDeciDegrees: -450, timestamp: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('傾斜 45°'), findsOneWidget);
     expect(find.widgetWithText(Chip, '飲用中'), findsOneWidget);
     expect(find.widgetWithText(Chip, '移動中'), findsOneWidget);
     // ATTITUDE 不算進接收紀錄。
@@ -238,8 +258,8 @@ void main() {
     expect(find.textContaining('重新連線'), findsNothing);
 
     // 水位面板:照常顯示(不變灰)
-    expect(find.text('50.0000'), findsOneWidget);
-    expect(tester.widget<Text>(find.text('50.0000')).style?.color,
+    expect(find.text('50'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('50')).style?.color,
         AppColors.teal);
     expect(find.textContaining('休眠中 · 每 30 秒更新 · 更新於'), findsOneWidget);
     expect(find.textContaining('資料過期'), findsNothing);
@@ -250,7 +270,7 @@ void main() {
     expect(find.widgetWithText(Chip, '靜止'), findsNothing);
     expect(find.text('休眠中 · 拿起杯子後恢復即時姿態'), findsOneWidget);
     expect(find.textContaining('姿態資料過期'), findsNothing);
-    expect(find.text('傾斜 1.8°'), findsOneWidget);
+    expect(find.text('傾斜 2°'), findsOneWidget);
 
     // 接收紀錄:只記「進入休眠」,不記時間
     expect(describePacket(manager.log.last.packet), '水杯進入休眠');

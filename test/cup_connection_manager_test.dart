@@ -360,6 +360,58 @@ void main() {
     expect(ble.ackCount, 2);
   });
 
+  test('WATER_LIVE → 水位圖很快跟上;不 ACK、不進 log、不計數、不當成穩定水位',
+      () async {
+    ble.devicesInRange = [_cup];
+    await manager.init();
+    await manager.connectTo(_cup);
+    await settle();
+    WaterLivePacket live(double f) => WaterLivePacket(
+        fill25: (f * WaterPacket.fill25Max).round(), level: 0, timestamp: 1);
+
+    ble.pushPacket(const WaterPacket(
+        fill25: WaterPacket.fill25Max ~/ 2, level: 5, timestamp: 1));
+    await settle();
+    expect(manager.displayedWaterFraction, closeTo(0.5, 1e-6));
+    final acks = ble.ackCount;
+
+    // 倒水:即時水位一路上升,顯示馬上跟上,穩定水位還是舊值。
+    ble.pushPacket(live(0.6));
+    await settle();
+    expect(manager.displayedWaterFraction, closeTo(0.6, 1e-6));
+    expect(manager.latestWater?.fillPercent, closeTo(50.0, 0.001));
+    expect(manager.latestLiveWaterAt, isNotNull);
+
+    // 放著不動的小抖動(< 1.5%)不改變顯示。
+    ble.pushPacket(live(0.605));
+    ble.pushPacket(live(0.595));
+    await settle();
+    expect(manager.displayedWaterFraction, closeTo(0.6, 1e-6));
+
+    // 穩定水位換值 → 直接對齊。
+    ble.pushPacket(WaterPacket(
+        fill25: (0.61 * WaterPacket.fill25Max).round(), level: 6, timestamp: 2));
+    await settle();
+    expect(manager.displayedWaterFraction, closeTo(0.61, 1e-6));
+
+    expect(ble.ackCount, acks + 1, reason: '只有穩定水位回 ACK');
+    expect(manager.receivedCount, 2, reason: '只有兩筆穩定水位計數');
+    expect(manager.log.whereType<ReceivedPacket>().map((e) => e.packet),
+        everyElement(isA<WaterPacket>()));
+  });
+
+  test('舊韌體沒有 WATER_LIVE → 顯示等於穩定水位', () async {
+    ble.devicesInRange = [_cup];
+    await manager.init();
+    await manager.connectTo(_cup);
+    await settle();
+    ble.pushPacket(const WaterPacket(
+        fill25: WaterPacket.fill25Max ~/ 4, level: 3, timestamp: 1));
+    await settle();
+    expect(manager.displayedWaterFraction, closeTo(0.25, 1e-6));
+    expect(manager.latestLiveWaterAt, isNull);
+  });
+
   test('Ready 時收到 ATTITUDE → 更新 latestAttitude,不 ACK、不進 log、不計數',
       () async {
     ble.devicesInRange = [_cup];
